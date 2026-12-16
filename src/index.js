@@ -158,7 +158,13 @@ async function settings(me, s, url, ctx) {
     'arena-wayback',
     `${header('Configuration', [['Configuration', '/'], ['Blocks', `/${esc(me)}`]])}${live(v.wait, '/counts')}
 ${paused}${error ? `<p><strong>${esc(error)}</strong>` : ''}${url.searchParams.has('saved') ? '<p><strong>Saved.</strong>' : ''}
-<p>Saves the source URL of each block in the selected channels to the <a href="https://web.archive.org/">Wayback Machine</a>, then adds these fields to the block's connection in that channel: <code>wayback_url</code>, <code>wayback_at</code>, <code>wayback_status</code>, <code>wayback_source</code>, <code>wayback_error</code>. Connection metadata isn't shown on the Are.na website but is accessible through the API.
+<p>Saves the source URL of each block in the selected channels to the <a href="https://web.archive.org/">Wayback Machine</a>, then adds these fields to the block's connection in that channel:
+<ul><li><code>wayback_status</code>: <code>saved</code> or <code>failed</code>
+<li><code>wayback_url</code>: the snapshot
+<li><code>wayback_at</code>: when the snapshot was taken
+<li><code>wayback_source</code>: the URL that was saved
+<li><code>wayback_error</code>: why it failed, if it did</ul>
+<p>Connection metadata isn't shown on the Are.na website but is accessible through the API.
 <p>Private channels are not archived or stored. This tool stores your settings, your Are.na token and archive.org keys in encrypted form, and a record of each preserved block. You can delete all of it at any time from the bottom of this page. The source code is on <a href="https://github.com/dbrown2642/arena-wayback" target="_blank">GitHub</a>.
 <h3>Settings</h3>${channels}
 <h3>Wayback Machine</h3>${keys}
