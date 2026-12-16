@@ -95,8 +95,8 @@ async function settings(me, s, url) {
     .join('');
   const channels = v.ia
     ? `<form method="post"><input type="hidden" name="action" value="save">
-<table cellpadding="4"><tr><td>Blocks<td>${choice('trigger', v.trigger, [['any_connection', 'Any block'], ['my_new_blocks', 'Only blocks I created']])}
-<tr><td>Older blocks<td>${choice('older', v.older, [['now', "Save today's version"], ['original', 'Prefer a snapshot from within one month of block creation date']])}</table>
+<table cellpadding="4"><tr><td>Whose blocks<td>${choice('trigger', v.trigger, [['any_connection', 'Any owner'], ['my_new_blocks', 'Created by me']])}
+<tr><td>Wayback preference<td>${choice('older', v.older, [['now', "Today's version"], ['original', 'Within 30 days of block creation']])}</table>
 <table cellpadding="4"><tr><th align="left">Channel<th align="left">Preserve<th align="left">Status${rows}</table>
 <p><button>Save</button></form>
 <p>${v.pending} pending.`
