@@ -89,7 +89,7 @@ async function settings(me, s, url) {
 <p><b>What these keys allow:</b> they don't just save pages. They can also upload to and edit items in your archive.org account. This site uses them only for Save Page Now. They're stored encrypted, and you can remove them here at any time.`;
   const choice = (name, current, opts) => `<select name="${name}">${opts.map(([value, label]) => `<option value="${value}"${value === current ? ' selected' : ''}>${label}`).join('')}</select>`;
   const option = (c, value, label) => `<option value="${value}"${c.preserve === value ? ' selected' : ''}>${label}`;
-  const status = (c) => (c.preserve === 'off' ? '' : c.preserve === 'new' ? `since ${esc(c.since?.slice(0, 10))}` : c.backfilling ? `existing: ${c.checked} of ${c.total} checked` : 'existing: done');
+  const status = (c) => (c.preserve === 'off' ? '' : c.preserve === 'new' ? `since ${esc(c.since?.slice(0, 10))}` : `${c.backfilling ? c.checked : c.total}/${c.total}`);
   const rows = v.channels
     .map((c) => `<tr><td>${esc(c.title)}<td><select name="preserve-${c.id}">${option(c, 'off', 'Off')}${option(c, 'new', 'New connections')}${option(c, 'all', 'New and existing connections')}</select><td>${status(c)}`)
     .join('');
