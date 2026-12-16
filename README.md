@@ -1,0 +1,23 @@
+# arena-wayback
+
+Saves the source URL of each block in selected Are.na channels to the [Wayback Machine](https://web.archive.org/), then adds these fields to the block's connection in that channel:
+
+- `wayback_status`: `saved` or `failed`
+- `wayback_url`: the snapshot
+- `wayback_at`: when the snapshot was taken
+- `wayback_source`: the URL that was saved
+- `wayback_error`: why it failed, if it did
+
+Connection metadata isn't shown on the Are.na website but is accessible through the API. Private channels are not archived or stored.
+
+Each user adds their own archive.org keys, so captures go through their own archive.org account.
+
+## Run your own copy
+
+1. `npm install`, then `npx wrangler deploy`. Note the workers.dev URL it prints.
+2. Create an Are.na OAuth application at https://www.are.na/developers/oauth/applications with the redirect URI `<your URL>/auth/callback`.
+3. Set these secrets with `npx wrangler secret put <NAME>`:
+   - `ARENA_CLIENT_ID` and `ARENA_CLIENT_SECRET`, from step 2
+   - `ENCRYPTION_KEY` and `SESSION_SECRET`, each from `openssl rand -base64 32`
+   - `ALLOWED_USER_IDS` (optional): comma-separated Are.na user IDs allowed to sign in. Leave it unset to let anyone sign in. Find yours as `id` at `https://api.are.na/v3/users/<your-username>`.
+4. Open your URL, sign in with Are.na, and add your archive.org keys from https://archive.org/account/s3.php.
