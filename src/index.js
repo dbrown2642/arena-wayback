@@ -6,7 +6,7 @@ const cookie = (req, name) => req.headers.get('Cookie')?.match(new RegExp(`(?:^|
 const setCookie = (name, value, maxAge) => `${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
 
 function page(title, body, status = 200) {
-  const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${esc(title)}</title><table width="100%"><tr><td><td width="640">${body}<td></table>`;
+  const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${esc(title)}</title><table width="100%"><tr><td><td width="640"><font face="sans-serif">${body}</font><td></table>`;
   return new Response(html, { status, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
 }
 
