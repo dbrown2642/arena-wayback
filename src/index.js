@@ -105,6 +105,11 @@ export default {
     if (a === 'login') return login(url, env);
     if (a === 'auth' && b === 'callback') return callback(req, url, env, stub, ctx);
     if (a === 'logout') return redirect('/', [setCookie('s', '', 0)]);
+    if (a === 'retry' && req.method === 'POST' && me) {
+      await stub(me).retryBlock(Number((await req.formData()).get('id')));
+      const to = url.searchParams.get('to') || `/${me}`;
+      return redirect(/^\/(?!\/)/.test(to) ? to : `/${me}`);
+    }
     if (a === 'counts') return me ? Response.json(await stub(me).progress()) : notFound(ctx);
     if (req.method !== 'GET') return notFound(ctx);
     return b ? notFound(ctx) : userPage(a, stub(a), url, me === a, ctx);
@@ -206,7 +211,7 @@ async function userPage(user, s, url, mine, ctx) {
   if (!v) return notFound(ctx);
   const options = [['', 'All channels'], ...v.channels.map((c) => [c.slug, c.title])].map(([slug, title]) => `<option value="${esc(slug)}"${slug === ch ? ' selected' : ''}>${esc(title)}`).join('');
   const rows = v.rows
-    .map((r) => `<tr><td>${r.thumb ? `<img class="thumb" src="${esc(r.thumb)}" alt="" loading="lazy">` : '<div class="thumb"></div>'}<td class="title"><div><span>${esc(r.title || 'Untitled')}</span>${/^https?:\/\//i.test(r.url ?? '') ? ` <a href="${esc(r.url)}" target="_blank">source</a>` : ''}</div><td class="${esc(r.status)}">${r.status === 'failed' ? `<abbr title="${esc(r.error ?? '')}">failed</abbr>` : esc(r.status)}<td nowrap data-label="Snapshot">${r.status === 'saved' && r.wayback_url ? link(r.wayback_url, r.wayback_at?.slice(0, 10) ?? 'Wayback') : ''}<td nowrap data-label="Connected">${link(`https://www.are.na/block/${r.block_id}`, r.connected_at?.slice(0, 10) ?? '')}${r.status === 'failed' ? `<td class="reason">${esc(r.error ?? '')}` : ''}`)
+    .map((r) => `<tr><td>${r.thumb ? `<img class="thumb" src="${esc(r.thumb)}" alt="" loading="lazy">` : '<div class="thumb"></div>'}<td class="title"><div><span>${esc(r.title || 'Untitled')}</span>${/^https?:\/\//i.test(r.url ?? '') ? ` <a href="${esc(r.url)}" target="_blank">source</a>` : ''}</div><td class="${esc(r.status)}">${r.status === 'failed' ? `<abbr title="${esc(r.error ?? '')}">failed</abbr>` : esc(r.status)}<td nowrap data-label="Snapshot">${r.status === 'saved' && r.wayback_url ? link(r.wayback_url, r.wayback_at?.slice(0, 10) ?? 'Wayback') : r.status === 'failed' && mine ? `<form method="post" action="/retry?${new URLSearchParams({ to: url.pathname + url.search })}"><input type="hidden" name="id" value="${r.connection_id}"><button>Retry</button></form>` : ''}<td nowrap data-label="Connected">${link(`https://www.are.na/block/${r.block_id}`, r.connected_at?.slice(0, 10) ?? '')}${r.status === 'failed' ? `<td class="reason">${esc(r.error ?? '')}` : ''}`)
     .join('');
   const q = (p) => `?${new URLSearchParams({ ...(ch && { channel: ch }), ...(term && { q: term }), page: p })}`;
   const first = (n - 1) * 50 + 1;

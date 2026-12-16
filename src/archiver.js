@@ -4,7 +4,7 @@ const ARENA = 'https://api.are.na/v3';
 const WAYBACK = 'https://web.archive.org';
 const MIN = 60e3;
 const DAY = 1440 * MIN;
-const RETRY_AFTER = [60 * MIN, 360 * MIN, DAY];
+const RETRY_AFTER = [10 * MIN];
 const CAP = { fetch: 45, submit: 6, write: 25 };
 
 const RESULT = 'connection_id, channel_id, block_id, title, url, connected_at, status, wayback_url, wayback_at, error, thumb';
@@ -42,6 +42,8 @@ export class Archiver extends DurableObject {
         sql.exec(`ALTER TABLE ${t} ADD COLUMN thumb TEXT`);
       } catch {}
     }
+    // A retry waits at most 10 minutes.
+    sql.exec("UPDATE jobs SET next_at = min(next_at, ?) WHERE state = 'queued'", Date.now() + 10 * MIN);
   }
 
   ready() {
@@ -458,6 +460,13 @@ export class Archiver extends DurableObject {
     }
   }
 
+  // Puts a failed block back in the queue for a fresh capture.
+  async retryBlock(id) {
+    const n = this.rows("INSERT OR IGNORE INTO jobs (connection_id, channel_id, block_id, title, url, connected_at, thumb, state) SELECT connection_id, channel_id, block_id, title, url, connected_at, thumb, 'queued' FROM results WHERE connection_id = ? AND status = 'failed' RETURNING connection_id", id).length;
+    if (!n) return;
+    this.rows('DELETE FROM results WHERE connection_id = ?', id);
+    await this.wake();
+  }
   log(j, action, result) {
     this.rows('INSERT INTO events (at, channel_id, connection_id, url, action, result) VALUES (?, ?, ?, ?, ?, ?)', now(), j.channel_id, j.connection_id, j.url, action, result);
   }
