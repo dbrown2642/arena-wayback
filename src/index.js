@@ -16,7 +16,7 @@ const ABOUT = `<p>Saves the source URL of each block in the selected channels to
 <li><code>wayback_source</code>: the URL that was saved
 <li><code>wayback_error</code>: why it failed, if it did</ul>
 <p><a href="https://www.are.na/developers/explore/connection/getConnection" target="_blank">Connection metadata</a> isn't shown on the Are.na website but is accessible through the API.
-<p>Private channels are not archived or stored. This tool stores your settings, your Are.na token and archive.org keys in encrypted form, and a record of each preserved block. You can delete all of it at any time from the bottom of this page. The source code is on <a href="https://github.com/dbrown2642/arena-wayback" target="_blank">GitHub</a>.`;
+<p>Private channels are not archived or stored. This tool stores your settings, your Are.na token and archive.org keys in encrypted form, and a record of each preserved block. You can delete all of it at any time from the bottom of the Configuration page. The source code is on <a href="https://github.com/dbrown2642/arena-wayback" target="_blank">GitHub</a>.`;
 
 const LIVE = `<script>
 const live = document.getElementById('live');
