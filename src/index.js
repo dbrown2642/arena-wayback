@@ -97,16 +97,17 @@ async function settings(me, s, url) {
     ? `<form method="post"><input type="hidden" name="action" value="save">
 <table cellpadding="4"><tr><td>Whose blocks<td>${choice('trigger', v.trigger, [['any_connection', 'Any owner'], ['my_new_blocks', 'Created by me']])}
 <tr><td>Wayback preference<td>${choice('older', v.older, [['now', "Today's version"], ['original', 'Within 30 days of block creation']])}</table>
+<p><button>Save</button>
 <table cellpadding="4"><tr><th align="left">Channel<th align="left">Preserve<th align="left">Status${rows}</table>
 <p><button>Save</button></form>
 <p>${v.pending} pending.`
-    : '<p>Available once step 1 is done.';
+    : '<p>Available once the Wayback Machine is connected.';
   return page(
     'arena-wayback',
     `<h1>arena-wayback</h1><p><a href="/${esc(me)}">Your preserved pages</a>
 ${paused}${error ? `<p><strong>${esc(error)}</strong>` : ''}${url.searchParams.has('saved') ? '<p><strong>Saved.</strong>' : ''}
-<h2>1. Connect the Wayback Machine</h2>${keys}
-<h2>2. Choose channels</h2>${channels}
+<h2>Wayback Machine</h2>${keys}
+<h2>Settings</h2>${channels}
 <h2>Account</h2>
 <form method="post" action="/logout"><button>Sign out</button></form>
 <form method="post"><input type="hidden" name="action" value="delete"><p><button>Delete my data</button> Removes everything stored here. Metadata already written to your Are.na connections stays.</form>`,
