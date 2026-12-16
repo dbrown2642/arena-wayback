@@ -35,6 +35,7 @@ export class Archiver extends DurableObject {
     sql.exec('CREATE TABLE IF NOT EXISTS channels (id INTEGER PRIMARY KEY, slug TEXT, title TEXT, backfill INTEGER, backfill_page INTEGER DEFAULT 1, watermark TEXT, checked_at TEXT)');
     sql.exec('CREATE TABLE IF NOT EXISTS jobs (connection_id INTEGER PRIMARY KEY, channel_id INTEGER, block_id INTEGER, title TEXT, url TEXT, created_at TEXT, connected_at TEXT, state TEXT, spn_job TEXT, attempts INTEGER DEFAULT 0, next_at INTEGER DEFAULT 0, status TEXT, wayback_url TEXT, wayback_at TEXT, error TEXT)');
     sql.exec('CREATE TABLE IF NOT EXISTS results (connection_id INTEGER PRIMARY KEY, channel_id INTEGER, block_id INTEGER, title TEXT, url TEXT, connected_at TEXT, status TEXT, wayback_url TEXT, wayback_at TEXT, error TEXT)');
+    sql.exec('CREATE TABLE IF NOT EXISTS owned (id INTEGER PRIMARY KEY, slug TEXT, title TEXT, visibility TEXT, updated_at TEXT)');
     sql.exec('CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, at TEXT, channel_id INTEGER, connection_id INTEGER, url TEXT, action TEXT, result TEXT)');
     for (const t of ['jobs', 'results']) {
       try {
@@ -124,69 +125,79 @@ export class Archiver extends DurableObject {
     await this.wake();
   }
 
-  async listChannels(b) {
-    const out = [];
-    for (let page = 1; page <= 10; page++) {
-      const { data } = await this.arena(b, `/users/${this.get('user_id')}/contents?type=Channel&per=100&page=${page}`);
-      if (!data) throw new Stop();
-      out.push(...data.data);
-      if (!data.meta.has_more_pages) break;
+  // Owned channels, cached. Each call fetches the 100 most recently updated and
+  // merges them; a full refresh runs when the cache is empty, when every one of
+  // those 100 changed since the last call, or when the counts disagree (a deletion).
+  // Private channels are kept as id and visibility only.
+  async channelList(b) {
+    const path = `/users/${this.get('user_id')}/contents?type=Channel&per=100&sort=updated_at_desc`;
+    const { data } = await this.arena(b, path);
+    if (!data) throw new Stop();
+    const latest = this.rows('SELECT max(updated_at) AS t FROM owned')[0].t;
+    const store = (c) => {
+      const pub = c.visibility !== 'private';
+      this.rows('INSERT OR REPLACE INTO owned (id, slug, title, visibility, updated_at) VALUES (?, ?, ?, ?, ?)', c.id, pub ? c.slug : null, pub ? c.title : null, c.visibility, c.updated_at);
+    };
+    data.data.forEach(store);
+    const count = () => this.rows('SELECT count(*) AS n FROM owned')[0].n;
+    const stale = !latest || (data.meta.has_more_pages && data.data.every((c) => c.updated_at > latest));
+    if (stale || count() !== data.meta.total_count) {
+      const all = [];
+      for (let page = 1; page <= 10; page++) {
+        const { data: d } = await this.arena(b, `${path}&page=${page}`);
+        if (!d) throw new Stop();
+        all.push(...d.data);
+        if (!d.meta.has_more_pages) break;
+      }
+      this.rows('DELETE FROM owned');
+      all.forEach(store);
     }
-    return out.sort((a, c) => c.updated_at.localeCompare(a.updated_at));
+    return this.rows('SELECT * FROM owned ORDER BY updated_at DESC');
   }
-
-  async settingsView() {
-    let channels = [];
+  async settingsView(all) {
+    let owned = [];
     let error = null;
     try {
-      channels = await this.listChannels({ fetch: 0 });
+      owned = await this.channelList({ fetch: 0 });
     } catch (e) {
       if (!(e instanceof Stop)) throw e;
       error = 'Could not load your channels from Are.na.';
+      owned = this.rows('SELECT * FROM owned ORDER BY updated_at DESC');
     }
     const on = new Map(this.rows(`SELECT id, backfill, ${COUNTS} FROM channels c`).map((r) => [r.id, r]));
+    const channels = owned
+      .filter((c) => c.visibility !== 'private')
+      .map((c) => {
+        const r = on.get(c.id);
+        return { id: c.id, title: c.title, preserve: !r ? 'off' : r.backfill ? 'all' : 'new', saved: r?.saved, failed: r?.failed, pending: r?.pending };
+      });
+    const preserving = channels.filter((c) => c.preserve !== 'off');
+    const rest = channels.filter((c) => c.preserve === 'off');
     return {
       error,
       ia: !!this.get('ia_keys'),
       paused: this.get('paused'),
       trigger: this.get('trigger') ?? 'any_connection',
       older: this.get('older') ?? 'now',
-      channels: channels
-        .filter((c) => c.visibility !== 'private')
-        .map((c) => {
-          const r = on.get(c.id);
-          return { id: c.id, title: c.title, preserve: !r ? 'off' : r.backfill ? 'all' : 'new', saved: r?.saved, failed: r?.failed, pending: r?.pending };
-        }),
+      channels: all ? channels : [...preserving, ...rest.slice(0, 25)],
+      total: channels.length,
     };
   }
-
-  async saveKeys(access, secret) {
-    const res = await fetch(`${WAYBACK}/save/status/user?_t=${Date.now()}`, { headers: { Accept: 'application/json', Authorization: `LOW ${access}:${secret}`, 'User-Agent': UA } }).catch(() => null);
-    const data = await res?.json().catch(() => null);
-    if (!res?.ok || typeof data?.available !== 'number') return 'archive.org did not accept those keys.';
-    await this.seal('ia_keys', `${access}:${secret}`);
-    if (this.get('paused') === 'ia') this.set('paused', null);
-    await this.wake();
-    return null;
-  }
-
-  removeKeys() {
-    this.set('ia_keys', null);
-  }
-
+  // Changes only the channels that were on the page (the keys of s.preserve).
   async saveSettings(s) {
     this.set('trigger', s.trigger === 'my_new_blocks' ? 'my_new_blocks' : 'any_connection');
     this.set('older', s.older === 'original' ? 'original' : 'now');
-    let live;
+    let owned;
     try {
-      live = await this.listChannels({ fetch: 0 });
+      owned = await this.channelList({ fetch: 0 });
     } catch (e) {
       if (!(e instanceof Stop)) throw e;
       return 'Could not load your channels from Are.na.';
     }
-    const ids = new Set(live.map((c) => c.id));
-    for (const r of this.rows('SELECT id FROM channels')) if (!ids.has(r.id)) this.purge(r.id);
-    for (const c of live) {
+    const live = new Map(owned.map((c) => [c.id, c]));
+    for (const r of this.rows('SELECT id FROM channels')) if (!live.has(r.id) || live.get(r.id).visibility === 'private') this.purge(r.id);
+    for (const c of owned) {
+      if (!(String(c.id) in s.preserve)) continue;
       const row = this.rows('SELECT backfill FROM channels WHERE id = ?', c.id)[0];
       const preserve = c.visibility === 'private' ? 'off' : s.preserve[c.id];
       if (preserve !== 'new' && preserve !== 'all') {
@@ -200,7 +211,6 @@ export class Archiver extends DurableObject {
     await this.wake();
     return null;
   }
-
   async deleteEverything() {
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();

@@ -10,7 +10,7 @@ const THEMES = { Auto: 'light dark', Light: 'light', Dark: 'dark' };
 
 function page(ctx, title, body, status = 200) {
   const footer = `<p><br><form action="/theme" onchange="this.submit()"><small>Theme: ${Object.keys(THEMES).map((t) => `<label><input type="radio" name="theme" value="${t}"${t === ctx.theme ? ' checked' : ''}> ${t}</label>`).join(' ')}<input type="hidden" name="to" value="${esc(ctx.to)}"></small></form>${ctx.me ? '<p><small><a href="/logout">Sign out</a></small>' : ''}`;
-  const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="${THEMES[ctx.theme]}"><title>${esc(title)}</title><style>body { max-width: 800px; margin: 1em auto; padding: 0 8px; font-family: system-ui, sans-serif } table { border-spacing: 0 } td, th { padding: .25em 1em .25em 0 } .wide { overflow-x: auto } select, button, input { font-family: inherit } .saved { color: light-dark(#1a7f37, #3fb950) } .failed { color: light-dark(#cf222e, #f85149) } .pending { color: light-dark(#9a6700, #d29922) } .thumb { display: block; width: 28px; height: 28px; object-fit: cover; box-sizing: border-box } div.thumb { border: 1px solid GrayText }</style>${body}${footer}`;
+  const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="${THEMES[ctx.theme]}"><title>${esc(title)}</title><style>body { max-width: 800px; margin: 1em auto; padding: 0 8px; font-family: system-ui, sans-serif } table { border-spacing: 0 } td, th { padding: .25em 1em .25em 0 } .wide { overflow-x: auto } select, button, input { font-family: inherit } .saved { color: light-dark(#1a7f37, #3fb950) } .failed { color: light-dark(#cf222e, #f85149) } .pending { color: light-dark(#9a6700, #d29922) } .thumb { display: block; width: 28px; height: 28px; object-fit: cover; box-sizing: border-box } div.thumb { border: 1px solid GrayText } @media (max-width: 600px) { .stack td { display: block; padding: 0 } .stack td:last-child { margin-bottom: .6em } .cards tr:first-child { display: none } .cards tr { display: block; position: relative; padding: .6em 0 } .cards td { display: inline-block; padding: 0 .75em 0 0 } .cards td:empty { display: none } .cards td:first-child, .channels td:nth-child(2), .blocks td:last-child { display: block; margin-bottom: .2em } .blocks tr { padding-left: calc(28px + .75em) } .blocks td:first-child { position: absolute; left: 0 } .blocks td:nth-child(2) { display: block; white-space: normal; margin-bottom: .2em } td[data-label]::before { content: attr(data-label) ' '; color: GrayText } td[data-unit]:not(:empty)::after { content: ' ' attr(data-unit) } }</style>${body}${footer}`;
   return new Response(html, { status, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
 }
 
@@ -90,7 +90,8 @@ async function callback(req, url, env, stub, ctx) {
 }
 
 async function settings(me, s, url, ctx) {
-  const v = await s.settingsView();
+  const all = url.searchParams.has('all');
+  const v = await s.settingsView(all);
   const error = url.searchParams.get('error') ?? v.error;
   const paused = { arena: '<p><strong>Are.na rejected the saved sign-in.</strong> <a href="/login">Reconnect Are.na</a>.', ia: '<p><strong>archive.org rejected your keys.</strong> Enter them again below.' }[v.paused] ?? '';
   const keys = v.ia
@@ -106,14 +107,15 @@ async function settings(me, s, url, ctx) {
   const option = (c, value, label) => `<option value="${value}"${c.preserve === value ? ' selected' : ''}>${label}`;
   const n = (c, k) => (c.preserve === 'off' ? '' : c[k]);
   const rows = v.channels
-    .map((c) => `<tr><td>${esc(c.title)}<td><select name="preserve-${c.id}">${option(c, 'off', 'Off')}${option(c, 'new', 'New connections')}${option(c, 'all', 'New and existing connections')}</select><td align="right" class="saved">${n(c, 'saved')}<td align="right" class="failed">${n(c, 'failed')}<td align="right" class="pending">${n(c, 'pending')}`)
+    .map((c) => `<tr><td>${esc(c.title)}<td><select name="preserve-${c.id}">${option(c, 'off', 'Off')}${option(c, 'new', 'New')}${option(c, 'all', 'New and existing')}</select><td align="right" class="saved" data-unit="saved">${n(c, 'saved')}<td align="right" class="failed" data-unit="failed">${n(c, 'failed')}<td align="right" class="pending" data-unit="pending">${n(c, 'pending')}`)
     .join('');
+  const more = !all && v.total > v.channels.length ? `<p><a href="/?all">Show all ${v.total} channels</a>` : '';
   const channels = v.ia
     ? `<form method="post"><input type="hidden" name="action" value="save">
-<table><tr><td>Whose blocks<td>${choice('trigger', v.trigger, [['any_connection', 'Any owner'], ['my_new_blocks', 'Created by me']])}
+<table class="stack"><tr><td>Whose blocks<td>${choice('trigger', v.trigger, [['any_connection', 'Any owner'], ['my_new_blocks', 'Created by me']])}
 <tr><td>Wayback preference<td>${choice('older', v.older, [['now', "Today's version"], ['original', 'Within 30 days of block creation']])}</table>
 <p><button>Save</button>
-<div class="wide"><table><tr><th align="left">Channel<th align="left">Preserve<th>Saved<th>Failed<th>Pending${rows}</table></div>
+<div class="wide"><table class="channels cards"><tr><th align="left">Channel<th align="left">Preserve connections<th>Saved<th>Failed<th>Pending${rows}</table></div>${more}
 <p><button>Save</button></form>`
     : '<p>Available once the Wayback Machine is connected.';
   return page(
@@ -155,15 +157,14 @@ async function userPage(user, s, url, mine, ctx) {
   if (!v) return notFound(ctx);
   const short = (t) => (t.length > 38 ? `${t.slice(0, 37)}…` : t);
   const options = [['', 'All channels'], ...v.channels.map((c) => [c.slug, c.title])].map(([slug, title]) => `<option value="${esc(slug)}"${slug === ch ? ' selected' : ''}>${esc(title)}`).join('');
-  const last = (r) => (r.status === 'failed' ? esc(short(r.error ?? '')) : r.wayback_url ? link(r.wayback_url, r.wayback_at?.slice(0, 10) ?? 'Wayback') : '');
   const rows = v.rows
-    .map((r) => `<tr><td>${r.thumb ? `<img class="thumb" src="${esc(r.thumb)}" alt="">` : '<div class="thumb"></div>'}<td nowrap>${esc(short(r.title || 'Untitled'))}<td class="${esc(r.status)}">${esc(r.status)}<td nowrap>${esc(r.connected_at?.slice(0, 10))}<td nowrap>${last(r)}<td nowrap>${link(r.url, 'Original')} ${link(`https://www.are.na/block/${r.block_id}`, 'Are.na')}`)
+    .map((r) => `<tr><td>${r.thumb ? `<img class="thumb" src="${esc(r.thumb)}" alt="">` : '<div class="thumb"></div>'}<td nowrap>${esc(short(r.title || 'Untitled'))}<td class="${esc(r.status)}">${esc(r.status)}<td nowrap data-label="Added">${esc(r.connected_at?.slice(0, 10))}<td>${r.status === 'failed' ? `${esc(short(r.error ?? ''))}<br>` : ''}${[r.wayback_url && r.status !== 'failed' ? link(r.wayback_url, 'Wayback') : '', link(r.url, 'Original'), link(`https://www.are.na/block/${r.block_id}`, 'Are.na')].filter(Boolean).join(' ')}`)
     .join('');
   const q = (p) => `?${new URLSearchParams({ ...(ch && { channel: ch }), page: p })}`;
   const nav = [n > 1 && `<a href="${q(n - 1)}">Previous</a>`, v.more && `<a href="${q(n + 1)}">Next</a>`].filter(Boolean).join(' ');
   return page(
     ctx,
     user,
-    `${header('Blocks', mine ? [['Configuration', '/'], ['Blocks', '']] : [['Blocks', '']])}<form><select name="channel">${options}</select> <button>Show</button></form><br><div class="wide"><table><tr><th><th align="left">Block<th align="left">Status<th align="left">Added<th align="left">Wayback<th align="left">Links${rows}</table></div><p>${nav}`,
+    `${header('Blocks', mine ? [['Configuration', '/'], ['Blocks', '']] : [['Blocks', '']])}<form><select name="channel">${options}</select> <button>Show</button></form><br><div class="wide"><table class="blocks cards"><tr><th><th align="left">Block<th align="left">Status<th align="left">Added<th align="left">Links${rows}</table></div><p>${nav}`,
   );
 }
