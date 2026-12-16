@@ -107,8 +107,10 @@ export class Archiver extends DurableObject {
     return res.json().catch(() => ({}));
   }
 
+  // Runs within a second, even if the next run was scheduled later.
   async wake() {
-    if (!(await this.ctx.storage.getAlarm())) await this.ctx.storage.setAlarm(Date.now() + 1000);
+    const soon = Date.now() + 1000;
+    if (((await this.ctx.storage.getAlarm()) ?? Infinity) > soon) await this.ctx.storage.setAlarm(soon);
   }
 
   // RPC: sign-in and settings
