@@ -150,17 +150,17 @@ async function userPage(user, s, url, mine, ctx) {
   const ch = url.searchParams.get('channel') ?? '';
   const v = await s.publicBlocks(ch, n);
   if (!v) return notFound(ctx);
-  const short = (t) => (t.length > 34 ? `${t.slice(0, 33)}…` : t);
+  const short = (t) => (t.length > 38 ? `${t.slice(0, 37)}…` : t);
   const options = [['', 'All channels'], ...v.channels.map((c) => [c.slug, c.title])].map(([slug, title]) => `<option value="${esc(slug)}"${slug === ch ? ' selected' : ''}>${esc(title)}`).join('');
   const last = (r) => (r.status === 'failed' ? esc(short(r.error ?? '')) : r.wayback_url ? link(r.wayback_url, r.wayback_at?.slice(0, 10) ?? 'Wayback') : '');
   const rows = v.rows
-    .map((r) => `<tr><td height="32">${r.thumb ? `<img src="${esc(r.thumb)}" width="32" height="24" align="left" alt="">` : ''}<td nowrap><b>${esc(short(r.title || 'Untitled'))}</b><td class="${esc(r.status)}">${esc(r.status)}<td nowrap>${esc(r.connected_at?.slice(0, 10))}<td nowrap>${last(r)}<td nowrap>${link(r.url, 'Original')} ${link(`https://www.are.na/block/${r.block_id}`, 'Are.na')}`)
+    .map((r) => `<tr><td height="32">${r.thumb ? `<img src="${esc(r.thumb)}" width="32" height="24" align="left" alt="">` : ''}<td nowrap>${esc(short(r.title || 'Untitled'))}<td class="${esc(r.status)}">${esc(r.status)}<td nowrap>${esc(r.connected_at?.slice(0, 10))}<td nowrap>${last(r)}<td nowrap>${link(r.url, 'Original')} ${link(`https://www.are.na/block/${r.block_id}`, 'Are.na')}`)
     .join('');
   const q = (p) => `?${new URLSearchParams({ ...(ch && { channel: ch }), page: p })}`;
   const nav = [n > 1 && `<a href="${q(n - 1)}">Previous</a>`, v.more && `<a href="${q(n + 1)}">Next</a>`].filter(Boolean).join(' ');
   return page(
     ctx,
     user,
-    `${header('Blocks', mine ? [['Configuration', '/'], ['Blocks', '']] : [['Blocks', '']])}<form><select name="channel">${options}</select> <button>Show</button></form><table><tr><th><th align="left">Block<th align="left">Status<th align="left">Added<th align="left">Wayback<th align="left">Links${rows}</table><p>${nav}`,
+    `${header('Blocks', mine ? [['Configuration', '/'], ['Blocks', '']] : [['Blocks', '']])}<form><select name="channel">${options}</select> <button>Show</button></form><br><table><tr><th><th align="left">Block<th align="left">Status<th align="left">Added<th align="left">Wayback<th align="left">Links${rows}</table><p>${nav}`,
   );
 }
