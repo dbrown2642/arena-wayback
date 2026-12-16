@@ -36,22 +36,20 @@ export default {
     const stub = (slug) => env.ARCHIVER.get(env.ARCHIVER.idFromName(slug));
     const me = await session(req, env);
     if (rest.length) return notFound();
-    if (!a) return home(me);
+    if (!a) {
+      if (!me) return home();
+      return req.method === 'POST' ? saveSettings(req, stub(me)) : settings(me, stub(me), url);
+    }
     if (a === 'login') return login(url, env);
     if (a === 'auth' && b === 'callback') return callback(req, url, env, stub);
     if (a === 'logout' && req.method === 'POST') return redirect('/', [setCookie('s', '', 0)]);
-    if (a === 'settings') {
-      if (!me) return redirect('/login');
-      return req.method === 'POST' ? saveSettings(req, stub(me)) : settings(me, stub(me), url);
-    }
     if (req.method !== 'GET') return notFound();
     return b ? channelPage(a, b, stub(a), url) : userPage(a, stub(a));
   },
 };
 
-function home(me) {
-  const nav = me ? `<a href="/settings">Settings</a> · <a href="/${esc(me)}">Your preserved pages</a>` : '<a href="/login">Sign in with Are.na</a>';
-  return page('arena-wayback', `<h1>arena-wayback</h1><p>Saves the pages behind your Are.na blocks to the Wayback Machine, and records each snapshot on the block's connection.<p>${nav}`);
+function home() {
+  return page('arena-wayback', `<h1>arena-wayback</h1><p>Saves the pages behind your Are.na blocks to the Wayback Machine, and records each snapshot on the block's connection.<p><a href="/login">Sign in with Are.na</a>`);
 }
 
 function login(url, env) {
@@ -73,7 +71,7 @@ async function callback(req, url, env, stub) {
     return page('Not open yet', '<p>arena-wayback is not open to new users yet.', 403);
   }
   await stub(user.slug).login({ id: user.id }, token);
-  return redirect('/settings', [setCookie('s', `${user.slug}.${await sign(env, user.slug)}`, 30 * 86400), setCookie('state', '', 0)]);
+  return redirect('/', [setCookie('s', `${user.slug}.${await sign(env, user.slug)}`, 30 * 86400), setCookie('state', '', 0)]);
 }
 
 async function settings(me, s, url) {
@@ -103,8 +101,8 @@ async function settings(me, s, url) {
 <p>${v.pending} pending.`
     : '<p>Available once step 1 is done.';
   return page(
-    'Settings · arena-wayback',
-    `<h1>Settings</h1><p><a href="/">Home</a> · <a href="/${esc(me)}">Your preserved pages</a>
+    'arena-wayback',
+    `<h1>arena-wayback</h1><p><a href="/${esc(me)}">Your preserved pages</a>
 ${paused}${error ? `<p><strong>${esc(error)}</strong>` : ''}
 <h2>1. Connect the Wayback Machine</h2>${keys}
 <h2>2. Choose channels</h2>${channels}
@@ -125,7 +123,7 @@ async function saveSettings(req, s) {
     await s.deleteEverything();
     return redirect('/', [setCookie('s', '', 0)]);
   }
-  return redirect(error ? `/settings?error=${encodeURIComponent(error)}` : '/settings');
+  return redirect(error ? `/?error=${encodeURIComponent(error)}` : '/');
 }
 
 async function userPage(user, s) {
@@ -142,9 +140,9 @@ async function channelPage(user, slug, s, url) {
   const rows = c.rows
     .map((r) => `<tr><td>${link(r.url, r.title || r.url)}<td>${r.wayback_url ? link(r.wayback_url, r.wayback_at?.slice(0, 10) ?? 'snapshot') : ''}<td>${esc(r.status)}${r.error ? `: ${esc(r.error)}` : ''}`)
     .join('');
-  const nav = [n > 1 && `<a href="?page=${n - 1}">Previous</a>`, c.more && `<a href="?page=${n + 1}">Next</a>`].filter(Boolean).join(' · ');
+  const nav = [n > 1 && `<a href="?page=${n - 1}">Previous</a>`, c.more && `<a href="?page=${n + 1}">Next</a>`].filter(Boolean).join(' ');
   return page(
-    `${c.title} · ${user}`,
+    c.title,
     `<p><a href="/${esc(user)}">${esc(user)}</a><h1>${esc(c.title)}</h1><p>${c.pending} pending.<table><tr><th>Page<th>Preserved<th>Status${rows}</table><p>${nav}`,
   );
 }
