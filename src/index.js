@@ -22,17 +22,22 @@ const apply = async () => {
     }
     return r.wait;
   }
-  const doc = new DOMParser().parseFromString(await (await fetch(location.href)).text(), 'text/html');
+  const u = new URL(location.href);
+  u.searchParams.set('live', '');
+  const doc = new DOMParser().parseFromString(await (await fetch(u)).text(), 'text/html');
   document.querySelector('.wide').replaceWith(doc.querySelector('.wide'));
   return Number(doc.getElementById('live')?.dataset.wait) || 0;
 };
 const update = async () => {
   if (document.hidden) return document.addEventListener('visibilitychange', update, { once: true });
   let wait;
+  const slow = setTimeout(() => (live.textContent = 'Updating…'), 1000);
   try {
     wait = await apply();
   } catch {
     return setTimeout(update, 60000);
+  } finally {
+    clearTimeout(slow);
   }
   show(wait);
   if (wait) setTimeout(update, wait + 2000);
@@ -195,7 +200,7 @@ async function userPage(user, s, url, mine, ctx) {
   const n = Math.max(1, Number(url.searchParams.get('page')) || 1);
   const ch = url.searchParams.get('channel') ?? '';
   const term = (url.searchParams.get('q') ?? '').trim();
-  const v = await s.publicBlocks(ch, n, term);
+  const v = await s.publicBlocks(ch, n, term, url.searchParams.has('live'));
   if (!v) return notFound(ctx);
   const options = [['', 'All channels'], ...v.channels.map((c) => [c.slug, c.title])].map(([slug, title]) => `<option value="${esc(slug)}"${slug === ch ? ' selected' : ''}>${esc(title)}`).join('');
   const rows = v.rows

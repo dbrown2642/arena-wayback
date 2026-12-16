@@ -222,7 +222,8 @@ export class Archiver extends DurableObject {
   // RPC: public pages
 
   // q matches a block's title or source URL, or its ID (also taken from an Are.na block URL).
-  async publicBlocks(slug, page, q = '') {
+  async publicBlocks(slug, page, q = '', follow = false) {
+    if (follow && this.running) await this.done;
     if (!this.ready()) return null;
     const channels = this.rows('SELECT id, slug, title FROM channels ORDER BY title');
     const id = channels.find((c) => c.slug === slug)?.id ?? null;
@@ -243,15 +244,16 @@ export class Archiver extends DurableObject {
     )[0].n;
     return { channels, rows: rows.slice(0, 50), more: rows.length > 50, total, wait: await this.wait() };
   }
-  // Milliseconds until the page should check again: soon during a run, else at the
-  // next run; 0 when no channel is preserving.
+  // Milliseconds until the page should check again: at once during a run (the check
+  // then waits for the run to end), else at the next run; 0 when no channel is preserving.
   async wait() {
     if (!this.rows('SELECT count(*) n FROM channels')[0].n) return 0;
-    if (this.running) return 3000;
+    if (this.running) return 1000;
     const at = (await this.ctx.storage.getAlarm()) ?? Date.now() + MIN;
     return Math.max(at - Date.now(), 1000);
   }
   async progress() {
+    if (this.running) await this.done;
     const counts = this.rows(`SELECT id, ${COUNTS} FROM channels c`).map((r) => [r.id, [r.saved, r.failed, r.pending]]);
     return { channels: Object.fromEntries(counts), wait: await this.wait() };
   }
@@ -262,11 +264,13 @@ export class Archiver extends DurableObject {
     if (!this.ready()) return;
     let next = 5 * MIN;
     this.running = true;
+    this.done = new Promise((r) => (this.finish = r));
     try {
       next = await this.run();
     } finally {
       this.running = false;
       await this.ctx.storage.setAlarm(Date.now() + next);
+      this.finish();
     }
   }
 
