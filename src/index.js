@@ -1,0 +1,150 @@
+export { Archiver } from './archiver.js';
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const link = (url, text) => (/^https?:\/\//i.test(url ?? '') ? `<a href="${esc(url)}">${esc(text)}</a>` : esc(text));
+const cookie = (req, name) => req.headers.get('Cookie')?.match(new RegExp(`(?:^|; )${name}=([^;]*)`))?.[1];
+const setCookie = (name, value, maxAge) => `${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
+
+function page(title, body, status = 200) {
+  const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${esc(title)}</title>${body}`;
+  return new Response(html, { status, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+}
+
+function redirect(to, cookies = []) {
+  const headers = new Headers({ Location: to });
+  for (const c of cookies) headers.append('Set-Cookie', c);
+  return new Response(null, { status: 303, headers });
+}
+
+const notFound = () => page('Not found', '<p>Not found.', 404);
+
+async function sign(env, value) {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(env.SESSION_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(value)));
+  return btoa(String.fromCharCode(...sig)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function session(req, env) {
+  const [slug, sig] = (cookie(req, 's') ?? '').split('.');
+  return slug && sig === (await sign(env, slug)) ? slug : null;
+}
+
+export default {
+  async fetch(req, env) {
+    const url = new URL(req.url);
+    const [a, b, ...rest] = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
+    const stub = (slug) => env.ARCHIVER.get(env.ARCHIVER.idFromName(slug));
+    const me = await session(req, env);
+    if (rest.length) return notFound();
+    if (!a) return home(me);
+    if (a === 'login') return login(url, env);
+    if (a === 'auth' && b === 'callback') return callback(req, url, env, stub);
+    if (a === 'logout' && req.method === 'POST') return redirect('/', [setCookie('s', '', 0)]);
+    if (a === 'settings') {
+      if (!me) return redirect('/login');
+      return req.method === 'POST' ? saveSettings(req, stub(me)) : settings(me, stub(me), url);
+    }
+    if (req.method !== 'GET') return notFound();
+    return b ? channelPage(a, b, stub(a), url) : userPage(a, stub(a));
+  },
+};
+
+function home(me) {
+  const nav = me ? `<a href="/settings">Settings</a> · <a href="/${esc(me)}">Your preserved pages</a>` : '<a href="/login">Sign in with Are.na</a>';
+  return page('arena-wayback', `<h1>arena-wayback</h1><p>Saves the pages behind your Are.na blocks to the Wayback Machine, and records each snapshot on the block's connection.<p>${nav}`);
+}
+
+function login(url, env) {
+  const state = crypto.randomUUID();
+  const q = new URLSearchParams({ client_id: env.ARENA_CLIENT_ID, redirect_uri: `${url.origin}/auth/callback`, response_type: 'code', scope: 'write', state });
+  return redirect(`https://www.are.na/oauth/authorize?${q}`, [setCookie('state', state, 600)]);
+}
+
+async function callback(req, url, env, stub) {
+  const failed = page('Sign-in failed', '<p>Sign-in failed. <a href="/login">Try again</a>.', 400);
+  const code = url.searchParams.get('code');
+  if (!code || url.searchParams.get('state') !== cookie(req, 'state')) return failed;
+  const body = new URLSearchParams({ grant_type: 'authorization_code', client_id: env.ARENA_CLIENT_ID, client_secret: env.ARENA_CLIENT_SECRET, code, redirect_uri: `${url.origin}/auth/callback` });
+  const token = (await fetch('https://api.are.na/v3/oauth/token', { method: 'POST', body }).then((r) => r.json()).catch(() => null))?.access_token;
+  if (!token) return failed;
+  const user = await fetch('https://api.are.na/v3/me', { headers: { Authorization: `Bearer ${token}` } }).then((r) => (r.ok ? r.json() : null));
+  if (!user) return failed;
+  if (!env.ALLOWED_USER_IDS.split(',').map((s) => s.trim()).includes(String(user.id))) {
+    return page('Not open yet', '<p>arena-wayback is not open to new users yet.', 403);
+  }
+  await stub(user.slug).login({ id: user.id }, token);
+  return redirect('/settings', [setCookie('s', `${user.slug}.${await sign(env, user.slug)}`, 30 * 86400), setCookie('state', '', 0)]);
+}
+
+async function settings(me, s, url) {
+  const v = await s.settingsView();
+  const error = url.searchParams.get('error') ?? v.error;
+  const paused = { arena: '<p><strong>Are.na rejected the saved sign-in.</strong> <a href="/login">Reconnect Are.na</a>.', ia: '<p><strong>archive.org rejected your keys.</strong> Enter them again below.' }[v.paused] ?? '';
+  const keys = v.ia
+    ? '<form method="post"><input type="hidden" name="action" value="remove_keys"><p>Connected ✓ <button>Remove keys</button></form>'
+    : `<p>Pages are saved to the Internet Archive's Wayback Machine using your own free archive.org account, so captures count against your limits, not anyone else's.
+<ol><li>No account? <a href="https://archive.org/account/signup">Create one at archive.org</a> (free).
+<li>Signed in, open <a href="https://archive.org/account/s3.php">archive.org/account/s3.php</a>.
+<li>Copy <b>Your S3 access key</b> and <b>Your S3 secret key</b> into the boxes below.</ol>
+<form method="post"><input type="hidden" name="action" value="keys">
+<p><label>Access key <input name="access" required></label> <label>Secret key <input name="secret" type="password" required></label> <button>Save</button></form>
+<p><b>What these keys allow:</b> they don't just save pages. They can also upload to and edit items in your archive.org account. This site uses them only for Save Page Now. They're stored encrypted, and you can remove them here at any time.`;
+  const radio = (name, value, current, label) => `<label><input type="radio" name="${name}" value="${value}"${value === current ? ' checked' : ''}> ${label}</label>`;
+  const check = (name, c, on) => `<input type="checkbox" name="${name}" value="${c.id}"${on ? ' checked' : ''}>`;
+  const rows = v.channels
+    .map((c) => `<tr><td>${esc(c.title)}<td>${c.private ? 'private, never archived<td>' : `${check('enabled', c, c.enabled)}<td>${check('backfill', c, c.backfill)}`}`)
+    .join('');
+  const channels = v.ia
+    ? `<form method="post"><input type="hidden" name="action" value="save">
+<p>Archive: ${radio('trigger', 'any_connection', v.trigger, 'anything connected to these channels')} ${radio('trigger', 'my_new_blocks', v.trigger, 'only blocks I created')}
+<p>For blocks first saved earlier: ${radio('older', 'now', v.older, 'capture the page as it is now')} ${radio('older', 'original', v.older, 'use the snapshot closest to when it was first saved on Are.na (within 30 days)')}
+<table><tr><th>Channel<th>Archive<th>Backfill${rows}</table>
+<p><button>Save</button></form>
+<p>${v.pending} pending.`
+    : '<p>Available once step 1 is done.';
+  return page(
+    'Settings · arena-wayback',
+    `<h1>Settings</h1><p><a href="/">Home</a> · <a href="/${esc(me)}">Your preserved pages</a>
+${paused}${error ? `<p><strong>${esc(error)}</strong>` : ''}
+<h2>1. Connect the Wayback Machine</h2>${keys}
+<h2>2. Choose channels</h2>${channels}
+<h2>Account</h2>
+<form method="post" action="/logout"><button>Sign out</button></form>
+<form method="post"><input type="hidden" name="action" value="delete"><p><button>Delete my data</button> Removes everything stored here. Metadata already written to your Are.na connections stays.</form>`,
+  );
+}
+
+async function saveSettings(req, s) {
+  const f = await req.formData();
+  const action = f.get('action');
+  let error = null;
+  if (action === 'keys') error = await s.saveKeys(String(f.get('access')).trim(), String(f.get('secret')).trim());
+  if (action === 'remove_keys') await s.removeKeys();
+  if (action === 'save') error = await s.saveSettings({ trigger: f.get('trigger'), older: f.get('older'), enabled: f.getAll('enabled'), backfill: f.getAll('backfill') });
+  if (action === 'delete') {
+    await s.deleteEverything();
+    return redirect('/', [setCookie('s', '', 0)]);
+  }
+  return redirect(error ? `/settings?error=${encodeURIComponent(error)}` : '/settings');
+}
+
+async function userPage(user, s) {
+  const channels = await s.publicIndex();
+  if (!channels) return notFound();
+  const rows = channels.map((c) => `<tr><td><a href="/${esc(user)}/${esc(c.slug)}">${esc(c.title)}</a><td>${c.saved}<td>${c.failed}<td>${c.pending}`).join('');
+  return page(user, `<h1>${esc(user)}</h1><table><tr><th>Channel<th>Saved<th>Failed<th>Pending${rows}</table>`);
+}
+
+async function channelPage(user, slug, s, url) {
+  const n = Math.max(1, Number(url.searchParams.get('page')) || 1);
+  const c = await s.publicChannel(slug, n);
+  if (!c) return notFound();
+  const rows = c.rows
+    .map((r) => `<tr><td>${link(r.url, r.title || r.url)}<td>${r.wayback_url ? link(r.wayback_url, r.wayback_at?.slice(0, 10) ?? 'snapshot') : ''}<td>${esc(r.status)}${r.error ? `: ${esc(r.error)}` : ''}`)
+    .join('');
+  const nav = [n > 1 && `<a href="?page=${n - 1}">Previous</a>`, c.more && `<a href="?page=${n + 1}">Next</a>`].filter(Boolean).join(' · ');
+  return page(
+    `${c.title} · ${user}`,
+    `<p><a href="/${esc(user)}">${esc(user)}</a><h1>${esc(c.title)}</h1><p>${c.pending} pending.<table><tr><th>Page<th>Preserved<th>Status${rows}</table><p>${nav}`,
+  );
+}

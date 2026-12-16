@@ -1,0 +1,11 @@
+name = "arena-wayback"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+[[durable_objects.bindings]]
+name = "ARCHIVER"
+class_name = "Archiver"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Archiver"]

@@ -1,0 +1,378 @@
+import { DurableObject } from 'cloudflare:workers';
+
+const ARENA = 'https://api.are.na/v3';
+const WAYBACK = 'https://web.archive.org';
+const MIN = 60e3;
+const DAY = 1440 * MIN;
+const RETRY_AFTER = [60 * MIN, 360 * MIN, DAY];
+const CAP = { fetch: 45, submit: 6, write: 25 };
+
+class Stop extends Error {}
+
+const now = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z');
+const iso = (ts) => `${ts.slice(0, 4)}-${ts.slice(4, 6)}-${ts.slice(6, 8)}T${ts.slice(8, 10)}:${ts.slice(10, 12)}:${ts.slice(12, 14)}Z`;
+const b64 = (bytes) => btoa(String.fromCharCode(...bytes));
+const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+
+export class Archiver extends DurableObject {
+  init() {
+    const sql = this.ctx.storage.sql;
+    sql.exec('CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT)');
+    sql.exec('CREATE TABLE IF NOT EXISTS channels (id INTEGER PRIMARY KEY, slug TEXT, title TEXT, backfill INTEGER, backfill_page INTEGER DEFAULT 1, watermark TEXT, checked_at TEXT)');
+    sql.exec('CREATE TABLE IF NOT EXISTS jobs (connection_id INTEGER PRIMARY KEY, channel_id INTEGER, block_id INTEGER, title TEXT, url TEXT, created_at TEXT, connected_at TEXT, state TEXT, spn_job TEXT, attempts INTEGER DEFAULT 0, next_at INTEGER DEFAULT 0, status TEXT, wayback_url TEXT, wayback_at TEXT, error TEXT)');
+    sql.exec('CREATE TABLE IF NOT EXISTS results (connection_id INTEGER PRIMARY KEY, channel_id INTEGER, block_id INTEGER, title TEXT, url TEXT, connected_at TEXT, status TEXT, wayback_url TEXT, wayback_at TEXT, error TEXT)');
+    sql.exec('CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, at TEXT, channel_id INTEGER, connection_id INTEGER, url TEXT, action TEXT, result TEXT)');
+  }
+
+  ready() {
+    return this.rows("SELECT 1 FROM sqlite_master WHERE name = 'kv'").length > 0 && !!this.get('user_id');
+  }
+
+  rows(q, ...args) {
+    return this.ctx.storage.sql.exec(q, ...args.map((a) => a ?? null)).toArray();
+  }
+
+  get(k) {
+    return this.rows('SELECT v FROM kv WHERE k = ?', k)[0]?.v ?? null;
+  }
+
+  set(k, v) {
+    if (v == null) this.rows('DELETE FROM kv WHERE k = ?', k);
+    else this.rows('INSERT OR REPLACE INTO kv VALUES (?, ?)', k, String(v));
+  }
+
+  async key() {
+    this.aes ??= await crypto.subtle.importKey('raw', unb64(this.env.ENCRYPTION_KEY), 'AES-GCM', false, ['encrypt', 'decrypt']);
+    return this.aes;
+  }
+
+  async seal(k, v) {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await this.key(), new TextEncoder().encode(v));
+    this.set(k, b64([...iv, ...new Uint8Array(ct)]));
+  }
+
+  async open(k) {
+    const v = this.get(k);
+    if (!v) return null;
+    const b = unb64(v);
+    return new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.slice(0, 12) }, await this.key(), b.slice(12)));
+  }
+
+  // All outbound calls go through here: per-wake-up cap, 429 pauses, 401 pauses.
+  async call(b, service, url, init = {}) {
+    if (++b.fetch > CAP.fetch) throw new Stop();
+    const res = await fetch(url, init);
+    if (res.status === 429) {
+      this.set(`${service}_until`, Date.now() + (Number(res.headers.get('Retry-After')) || 300) * 1000);
+      throw new Stop();
+    }
+    if (res.status === 401) {
+      this.set('paused', service);
+      if (service === 'ia') this.set('ia_keys', null);
+      throw new Stop();
+    }
+    return res;
+  }
+
+  async arena(b, path, init = {}) {
+    const token = await this.open('arena_token');
+    const res = await this.call(b, 'arena', ARENA + path, { ...init, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' } });
+    return { res, data: res.ok ? await res.json() : null };
+  }
+
+  async wayback(b, url, init = {}) {
+    const keys = await this.open('ia_keys');
+    const res = await this.call(b, 'ia', url, { ...init, headers: { Accept: 'application/json', Authorization: `LOW ${keys}` } });
+    return res.json().catch(() => ({}));
+  }
+
+  async wake() {
+    if (!(await this.ctx.storage.getAlarm())) await this.ctx.storage.setAlarm(Date.now() + 1000);
+  }
+
+  // RPC: sign-in and settings
+
+  async login(user, token) {
+    this.init();
+    if (this.get('user_id') && this.get('user_id') !== String(user.id)) {
+      await this.ctx.storage.deleteAll();
+      this.init();
+    }
+    this.set('user_id', user.id);
+    await this.seal('arena_token', token);
+    if (this.get('paused') === 'arena') this.set('paused', null);
+    await this.wake();
+  }
+
+  async listChannels(b) {
+    const out = [];
+    for (let page = 1; page <= 10; page++) {
+      const { data } = await this.arena(b, `/users/${this.get('user_id')}/contents?type=Channel&per=100&page=${page}`);
+      if (!data) throw new Stop();
+      out.push(...data.data);
+      if (!data.meta.has_more_pages) break;
+    }
+    return out;
+  }
+
+  async settingsView() {
+    let channels = [];
+    let error = null;
+    try {
+      channels = await this.listChannels({ fetch: 0 });
+    } catch (e) {
+      if (!(e instanceof Stop)) throw e;
+      error = 'Could not load your channels from Are.na.';
+    }
+    const on = new Map(this.rows('SELECT id, backfill FROM channels').map((r) => [r.id, r.backfill]));
+    return {
+      error,
+      ia: !!this.get('ia_keys'),
+      paused: this.get('paused'),
+      trigger: this.get('trigger') ?? 'any_connection',
+      older: this.get('older') ?? 'now',
+      pending: this.rows('SELECT count(*) n FROM jobs')[0].n,
+      channels: channels.map((c) => ({ id: c.id, title: c.title, private: c.visibility === 'private', enabled: on.has(c.id), backfill: on.get(c.id) > 0 })),
+    };
+  }
+
+  async saveKeys(access, secret) {
+    const res = await fetch(`${WAYBACK}/save/status/user`, { headers: { Accept: 'application/json', Authorization: `LOW ${access}:${secret}` } }).catch(() => null);
+    const data = await res?.json().catch(() => null);
+    if (!res?.ok || typeof data?.available !== 'number') return 'archive.org did not accept those keys.';
+    await this.seal('ia_keys', `${access}:${secret}`);
+    if (this.get('paused') === 'ia') this.set('paused', null);
+    await this.wake();
+    return null;
+  }
+
+  removeKeys() {
+    this.set('ia_keys', null);
+  }
+
+  async saveSettings(s) {
+    this.set('trigger', s.trigger === 'my_new_blocks' ? 'my_new_blocks' : 'any_connection');
+    this.set('older', s.older === 'original' ? 'original' : 'now');
+    let live;
+    try {
+      live = await this.listChannels({ fetch: 0 });
+    } catch (e) {
+      if (!(e instanceof Stop)) throw e;
+      return 'Could not load your channels from Are.na.';
+    }
+    const on = new Set(s.enabled.map(Number));
+    const fill = new Set(s.backfill.map(Number));
+    const ids = new Set(live.map((c) => c.id));
+    for (const r of this.rows('SELECT id FROM channels')) if (!ids.has(r.id)) this.purge(r.id);
+    for (const c of live) {
+      const row = this.rows('SELECT backfill FROM channels WHERE id = ?', c.id)[0];
+      if (!on.has(c.id) || c.visibility === 'private') {
+        if (row) this.purge(c.id);
+        continue;
+      }
+      if (!row) this.rows('INSERT INTO channels (id, slug, title, backfill, watermark) VALUES (?, ?, ?, 0, ?)', c.id, c.slug, c.title, now());
+      if (!fill.has(c.id)) this.rows('UPDATE channels SET backfill = 0 WHERE id = ?', c.id);
+      else if (!row?.backfill) this.rows('UPDATE channels SET backfill = 1, backfill_page = 1 WHERE id = ?', c.id);
+    }
+    await this.wake();
+    return null;
+  }
+
+  async deleteEverything() {
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+  }
+
+  // RPC: public pages
+
+  publicIndex() {
+    if (!this.ready()) return null;
+    return this.rows(`SELECT c.slug, c.title,
+      (SELECT count(*) FROM results r WHERE r.channel_id = c.id AND r.status = 'saved') saved,
+      (SELECT count(*) FROM results r WHERE r.channel_id = c.id AND r.status = 'failed') failed,
+      (SELECT count(*) FROM jobs j WHERE j.channel_id = c.id) pending
+      FROM channels c ORDER BY c.title`);
+  }
+
+  publicChannel(slug, page) {
+    if (!this.ready()) return null;
+    const c = this.rows('SELECT id, slug, title FROM channels WHERE slug = ?', slug)[0];
+    if (!c) return null;
+    const rows = this.rows('SELECT * FROM results WHERE channel_id = ? ORDER BY connected_at DESC LIMIT 51 OFFSET ?', c.id, (page - 1) * 50);
+    const pending = this.rows('SELECT count(*) n FROM jobs WHERE channel_id = ?', c.id)[0].n;
+    return { title: c.title, rows: rows.slice(0, 50), more: rows.length > 50, pending };
+  }
+
+  // The loop
+
+  async alarm() {
+    if (!this.ready()) return;
+    let next = 5 * MIN;
+    try {
+      next = await this.run();
+    } finally {
+      await this.ctx.storage.setAlarm(Date.now() + next);
+    }
+  }
+
+  async run() {
+    if (this.get('paused') === 'arena') return 5 * MIN;
+    const b = { fetch: 0, submit: 0, write: 0 };
+    const ok = (s) => (Number(this.get(`${s}_until`)) || 0) <= Date.now();
+    this.fresh = new Map();
+    try {
+      if (ok('arena')) {
+        await this.writeBack(b);
+        if (Date.now() - (Number(this.get('discovered_at')) || 0) >= 5 * MIN) {
+          await this.discover(b);
+          this.set('discovered_at', Date.now());
+        }
+        await this.backfill(b);
+        if (ok('ia') && this.get('ia_keys')) await this.capture(b);
+        await this.writeBack(b);
+      }
+    } catch (e) {
+      if (!(e instanceof Stop)) throw e;
+    }
+    const due = this.rows("SELECT count(*) n FROM jobs WHERE state != 'queued' OR next_at <= ?", Date.now())[0].n;
+    return due ? MIN : 5 * MIN;
+  }
+
+  // Returns the live channel, or purges it if it is gone or private.
+  async checkChannel(b, id) {
+    if (this.fresh.has(id)) return this.fresh.get(id);
+    const { data } = await this.arena(b, `/channels/${id}`);
+    if (!data || data.visibility === 'private') {
+      this.purge(id);
+      this.fresh.set(id, null);
+      return null;
+    }
+    this.rows('UPDATE channels SET slug = ?, title = ? WHERE id = ?', data.slug, data.title, id);
+    this.fresh.set(id, data);
+    return data;
+  }
+
+  async discover(b) {
+    for (const ch of this.rows('SELECT * FROM channels')) {
+      const live = await this.checkChannel(b, ch.id);
+      if (!live || (ch.checked_at && live.updated_at <= ch.checked_at)) continue;
+      let newest = ch.watermark;
+      for (let page = 1; ; page++) {
+        const { data } = await this.arena(b, `/channels/${ch.id}/contents?sort=created_at_desc&per=100&page=${page}`);
+        if (!data) return;
+        let reached = !data.meta.has_more_pages;
+        for (const item of data.data) {
+          if (!item.connection) continue;
+          if (item.connection.connected_at <= ch.watermark) {
+            reached = true;
+            break;
+          }
+          if (item.connection.connected_at > newest) newest = item.connection.connected_at;
+          this.consider(item, ch.id);
+        }
+        if (reached) break;
+      }
+      this.rows('UPDATE channels SET watermark = ?, checked_at = ? WHERE id = ?', newest, live.updated_at, ch.id);
+    }
+  }
+
+  async backfill(b) {
+    if (this.rows('SELECT count(*) n FROM jobs')[0].n >= 50) return;
+    const ch = this.rows('SELECT * FROM channels WHERE backfill = 1 LIMIT 1')[0];
+    if (!ch || !(await this.checkChannel(b, ch.id))) return;
+    const { data } = await this.arena(b, `/channels/${ch.id}/contents?sort=created_at_asc&per=100&page=${ch.backfill_page}`);
+    if (!data) return;
+    for (const item of data.data) if (item.connection) this.consider(item, ch.id);
+    this.rows('UPDATE channels SET backfill = ?, backfill_page = ? WHERE id = ?', data.meta.has_more_pages ? 1 : 2, ch.backfill_page + 1, ch.id);
+  }
+
+  consider(item, channelId) {
+    const c = item.connection;
+    const md = c.metadata;
+    if (md?.wayback_status) {
+      this.rows('INSERT OR REPLACE INTO results VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', c.id, channelId, item.id, item.title, md.wayback_source ?? item.source?.url, c.connected_at, md.wayback_status, md.wayback_url, md.wayback_at, md.wayback_error);
+      return;
+    }
+    const url = item.source?.url;
+    let host;
+    try {
+      host = new URL(url).hostname;
+    } catch {
+      return;
+    }
+    if (!/^https?:/i.test(url) || /(^|\.)are\.na$/i.test(host)) return;
+    if (this.get('trigger') === 'my_new_blocks' && String(item.user?.id) !== this.get('user_id')) return;
+    this.rows("INSERT OR IGNORE INTO jobs (connection_id, channel_id, block_id, title, url, created_at, connected_at, state) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued')", c.id, channelId, item.id, item.title, url, item.created_at, c.connected_at);
+  }
+
+  async capture(b) {
+    for (const j of this.rows("SELECT * FROM jobs WHERE state = 'submitted' LIMIT 10")) {
+      const s = await this.wayback(b, `${WAYBACK}/save/status/${j.spn_job}`);
+      if (s.status === 'success') this.settle(j, 'saved', `${WAYBACK}/web/${s.timestamp}/${s.original_url}`, iso(s.timestamp));
+      else if (s.status === 'error' || Date.now() - j.next_at > 60 * MIN) this.retry(j, s.message || s.status_ext || 'timed out');
+    }
+    for (const j of this.rows("SELECT * FROM jobs WHERE state = 'queued' AND next_at <= ? ORDER BY connected_at LIMIT 10", Date.now())) {
+      if (!(await this.checkChannel(b, j.channel_id))) continue;
+      if (this.get('older') === 'original' && Date.parse(j.created_at) < Date.now() - DAY) {
+        const hit = await this.closest(b, j);
+        if (hit) {
+          this.settle(j, 'saved', hit.url, hit.at);
+          continue;
+        }
+      }
+      if (b.submit >= CAP.submit) continue;
+      b.submit++;
+      const s = await this.wayback(b, `${WAYBACK}/save`, { method: 'POST', body: new URLSearchParams({ url: j.url, if_not_archived_within: '1d' }) });
+      if (s.job_id) {
+        this.rows("UPDATE jobs SET state = 'submitted', spn_job = ?, attempts = attempts + 1, next_at = ? WHERE connection_id = ?", s.job_id, Date.now(), j.connection_id);
+      } else if (/limit|cannot start/i.test(s.message ?? '')) {
+        this.set('ia_until', Date.now() + 10 * MIN);
+        return;
+      } else {
+        this.rows('UPDATE jobs SET attempts = attempts + 1 WHERE connection_id = ?', j.connection_id);
+        this.retry({ ...j, attempts: j.attempts + 1 }, s.message || 'submit failed');
+      }
+    }
+  }
+
+  // Snapshot closest to when the block was first saved, if within 30 days of it.
+  async closest(b, j) {
+    const ts = j.created_at.replace(/\D/g, '').slice(0, 14);
+    const res = await this.call(b, 'ia', `https://archive.org/wayback/available?url=${encodeURIComponent(j.url)}&timestamp=${ts}`);
+    const c = (await res.json().catch(() => null))?.archived_snapshots?.closest;
+    if (!c?.available || c.status !== '200' || Math.abs(Date.parse(iso(c.timestamp)) - Date.parse(j.created_at)) > 30 * DAY) return null;
+    return { url: c.url.replace(/^http:/, 'https:'), at: iso(c.timestamp) };
+  }
+
+  retry(j, error) {
+    if (j.attempts > RETRY_AFTER.length) return this.settle(j, 'failed', null, null, error);
+    this.rows("UPDATE jobs SET state = 'queued', next_at = ?, error = ? WHERE connection_id = ?", Date.now() + RETRY_AFTER[j.attempts - 1], error, j.connection_id);
+    this.log(j, 'retry', error);
+  }
+
+  settle(j, status, waybackUrl, waybackAt, error = null) {
+    this.rows("UPDATE jobs SET state = 'write', status = ?, wayback_url = ?, wayback_at = ?, error = ? WHERE connection_id = ?", status, waybackUrl, waybackAt, error, j.connection_id);
+    this.log(j, status, waybackUrl ?? error);
+  }
+
+  async writeBack(b) {
+    for (const j of this.rows("SELECT * FROM jobs WHERE state = 'write' LIMIT 25")) {
+      if (b.write >= CAP.write) return;
+      b.write++;
+      const metadata = { wayback_status: j.status, wayback_url: j.wayback_url, wayback_at: j.wayback_at, wayback_source: j.url, wayback_error: j.error };
+      const { res } = await this.arena(b, `/connections/${j.connection_id}`, { method: 'PUT', body: JSON.stringify({ metadata }) });
+      this.log(j, 'write', String(res.status));
+      if (res.ok) this.rows('INSERT OR REPLACE INTO results VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', j.connection_id, j.channel_id, j.block_id, j.title, j.url, j.connected_at, j.status, j.wayback_url, j.wayback_at, j.error);
+      if (res.ok || res.status === 403 || res.status === 404) this.rows('DELETE FROM jobs WHERE connection_id = ?', j.connection_id);
+    }
+  }
+
+  log(j, action, result) {
+    this.rows('INSERT INTO events (at, channel_id, connection_id, url, action, result) VALUES (?, ?, ?, ?, ?, ?)', now(), j.channel_id, j.connection_id, j.url, action, result);
+  }
+
+  purge(id) {
+    for (const t of ['channels', 'jobs', 'results', 'events']) this.rows(`DELETE FROM ${t} WHERE ${t === 'channels' ? 'id' : 'channel_id'} = ?`, id);
+  }
+}
