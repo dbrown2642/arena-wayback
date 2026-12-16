@@ -5,8 +5,12 @@ const link = (url, text) => (/^https?:\/\//i.test(url ?? '') ? `<a href="${esc(u
 const cookie = (req, name) => req.headers.get('Cookie')?.match(new RegExp(`(?:^|; )${name}=([^;]*)`))?.[1];
 const setCookie = (name, value, maxAge) => `${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
 
-function page(title, body, status = 200) {
-  const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${esc(title)}</title><table width="100%"><tr><td><td width="640"><font face="system-ui, sans-serif">${body}</font><td></table>`;
+// Follows the device's light or dark setting unless a theme is picked in the footer.
+const THEMES = { Auto: 'light dark', Light: 'light', Dark: 'dark' };
+
+function page(ctx, title, body, status = 200) {
+  const footer = `<p><br><form action="/theme" onchange="this.submit()"><small>Theme: ${Object.keys(THEMES).map((t) => `<label><input type="radio" name="theme" value="${t}"${t === ctx.theme ? ' checked' : ''}> ${t}</label>`).join(' ')}<input type="hidden" name="to" value="${esc(ctx.to)}"></small></form>`;
+  const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="${THEMES[ctx.theme]}"><title>${esc(title)}</title><table width="100%"><tr><td><td width="800"><font face="system-ui, sans-serif">${body}${footer}</font><td></table>`;
   return new Response(html, { status, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
 }
 
@@ -16,7 +20,10 @@ function redirect(to, cookies = []) {
   return new Response(null, { status: 303, headers });
 }
 
-const notFound = () => page('Not found', '<p>Not found.', 404);
+// Same header on every page so nothing moves between them; the current page is plain text.
+const header = (active, links = []) => `<p><b>Arena Wayback</b><p>${links.map(([label, href]) => (label === active ? esc(label) : `<a href="${href}">${esc(label)}</a>`)).join(' ')}`;
+
+const notFound = (ctx) => page(ctx, 'Not found', '<p>Not found.', 404);
 
 async function sign(env, value) {
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(env.SESSION_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
@@ -35,21 +42,28 @@ export default {
     const [a, b, ...rest] = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
     const stub = (slug) => env.ARCHIVER.get(env.ARCHIVER.idFromName(slug));
     const me = await session(req, env);
-    if (rest.length) return notFound();
+    const theme = cookie(req, 'theme');
+    const ctx = { theme: THEMES[theme] ? theme : 'Auto', to: url.pathname + url.search };
+    if (a === 'theme') {
+      const to = url.searchParams.get('to') || '/';
+      const t = THEMES[url.searchParams.get('theme')] ? url.searchParams.get('theme') : 'Auto';
+      return redirect(/^\/(?!\/)/.test(to) ? to : '/', [setCookie('theme', t, 31536000)]);
+    }
+    if (rest.length) return notFound(ctx);
     if (!a) {
-      if (!me) return home();
-      return req.method === 'POST' ? saveSettings(req, stub(me)) : settings(me, stub(me), url);
+      if (!me) return home(ctx);
+      return req.method === 'POST' ? saveSettings(req, stub(me)) : settings(me, stub(me), url, ctx);
     }
     if (a === 'login') return login(url, env);
-    if (a === 'auth' && b === 'callback') return callback(req, url, env, stub);
+    if (a === 'auth' && b === 'callback') return callback(req, url, env, stub, ctx);
     if (a === 'logout' && req.method === 'POST') return redirect('/', [setCookie('s', '', 0)]);
-    if (req.method !== 'GET') return notFound();
-    return b ? notFound() : userPage(a, stub(a), url, me === a);
+    if (req.method !== 'GET') return notFound(ctx);
+    return b ? notFound(ctx) : userPage(a, stub(a), url, me === a, ctx);
   },
 };
 
-function home() {
-  return page('arena-wayback', `<h1>arena-wayback</h1><p>Saves the pages behind your Are.na blocks to the Wayback Machine, and records each snapshot on the block's connection.<p><a href="/login">Sign in with Are.na</a>`);
+function home(ctx) {
+  return page(ctx, 'Arena Wayback', `${header()}<p>Saves the pages behind your Are.na blocks to the Wayback Machine, and records each snapshot on the block's connection.<p><a href="/login">Sign in with Are.na</a>`);
 }
 
 function login(url, env) {
@@ -58,8 +72,8 @@ function login(url, env) {
   return redirect(`https://www.are.na/oauth/authorize?${q}`, [setCookie('state', state, 600)]);
 }
 
-async function callback(req, url, env, stub) {
-  const failed = page('Sign-in failed', '<p>Sign-in failed. <a href="/login">Try again</a>.', 400);
+async function callback(req, url, env, stub, ctx) {
+  const failed = page(ctx, 'Sign-in failed', '<p>Sign-in failed. <a href="/login">Try again</a>.', 400);
   const code = url.searchParams.get('code');
   if (!code || url.searchParams.get('state') !== cookie(req, 'state')) return failed;
   const body = new URLSearchParams({ grant_type: 'authorization_code', client_id: env.ARENA_CLIENT_ID, client_secret: env.ARENA_CLIENT_SECRET, code, redirect_uri: `${url.origin}/auth/callback` });
@@ -68,13 +82,13 @@ async function callback(req, url, env, stub) {
   const user = await fetch('https://api.are.na/v3/me', { headers: { Authorization: `Bearer ${token}` } }).then((r) => (r.ok ? r.json() : null));
   if (!user) return failed;
   if (!env.ALLOWED_USER_IDS.split(',').map((s) => s.trim()).includes(String(user.id))) {
-    return page('Not open yet', '<p>arena-wayback is not open to new users yet.', 403);
+    return page(ctx, 'Not open yet', '<p>arena-wayback is not open to new users yet.', 403);
   }
   await stub(user.slug).login({ id: user.id }, token);
   return redirect('/', [setCookie('s', `${user.slug}.${await sign(env, user.slug)}`, 30 * 86400), setCookie('state', '', 0)]);
 }
 
-async function settings(me, s, url) {
+async function settings(me, s, url, ctx) {
   const v = await s.settingsView();
   const error = url.searchParams.get('error') ?? v.error;
   const paused = { arena: '<p><strong>Are.na rejected the saved sign-in.</strong> <a href="/login">Reconnect Are.na</a>.', ia: '<p><strong>archive.org rejected your keys.</strong> Enter them again below.' }[v.paused] ?? '';
@@ -102,12 +116,13 @@ async function settings(me, s, url) {
 <p><button>Save</button></form>`
     : '<p>Available once the Wayback Machine is connected.';
   return page(
+    ctx,
     'arena-wayback',
-    `<h1>arena-wayback</h1><p><a href="/${esc(me)}">Your preserved pages</a>
+    `${header('Configuration', [['Configuration', '/'], ['Blocks', `/${esc(me)}`]])}
 ${paused}${error ? `<p><strong>${esc(error)}</strong>` : ''}${url.searchParams.has('saved') ? '<p><strong>Saved.</strong>' : ''}
-<h2>Wayback Machine</h2>${keys}
-<h2>Settings</h2>${channels}
-<h2>Account</h2>
+<h3>Wayback Machine</h3>${keys}
+<h3>Settings</h3>${channels}
+<h3>Account</h3>
 <form method="post" action="/logout"><button>Sign out</button></form>
 <form method="post"><input type="hidden" name="action" value="delete"><p><button>Delete my data</button> Removes everything stored here. Metadata already written to your Are.na connections stays.</form>`,
   );
@@ -130,21 +145,22 @@ async function saveSettings(req, s) {
   return redirect(error ? `/?error=${encodeURIComponent(error)}` : action === 'save' ? '/?saved' : '/');
 }
 
-async function userPage(user, s, url, mine) {
+async function userPage(user, s, url, mine, ctx) {
   const n = Math.max(1, Number(url.searchParams.get('page')) || 1);
   const ch = url.searchParams.get('channel') ?? '';
   const v = await s.publicBlocks(ch, n);
-  if (!v) return notFound();
+  if (!v) return notFound(ctx);
   const short = (t) => (t.length > 48 ? `${t.slice(0, 47)}…` : t);
   const options = [['', 'All channels'], ...v.channels.map((c) => [c.slug, c.title])].map(([slug, title]) => `<option value="${esc(slug)}"${slug === ch ? ' selected' : ''}>${esc(title)}`).join('');
   const last = (r) => (r.status === 'failed' ? esc(short(r.error ?? '')) : r.wayback_url ? link(r.wayback_url, r.wayback_at?.slice(0, 10) ?? 'Wayback') : '');
   const rows = v.rows
-    .map((r) => `<tr><td>${r.thumb ? `<img src="${esc(r.thumb)}" width="40" height="40" alt="">` : ''}<td nowrap>${link(`https://www.are.na/block/${r.block_id}`, short(r.title || 'Untitled'))}<td>${esc(r.status)}<td nowrap>${esc(r.connected_at?.slice(0, 10))}<td nowrap>${last(r)}`)
+    .map((r) => `<tr><td height="32">${r.thumb ? `<img src="${esc(r.thumb)}" width="32" height="24" align="left" alt="">` : ''}<td nowrap>${link(`https://www.are.na/block/${r.block_id}`, short(r.title || 'Untitled'))}<td>${esc(r.status)}<td nowrap>${esc(r.connected_at?.slice(0, 10))}<td nowrap>${last(r)}`)
     .join('');
   const q = (p) => `?${new URLSearchParams({ ...(ch && { channel: ch }), page: p })}`;
   const nav = [n > 1 && `<a href="${q(n - 1)}">Previous</a>`, v.more && `<a href="${q(n + 1)}">Next</a>`].filter(Boolean).join(' ');
   return page(
+    ctx,
     user,
-    `${mine ? '<p><a href="/">Settings</a>' : ''}<h1>${esc(user)}</h1><form><select name="channel">${options}</select> <button>Show</button></form><table cellpadding="4"><tr><th><th align="left">Block<th align="left">Status<th align="left">Added<th align="left">Wayback${rows}</table><p>${nav}`,
+    `${header('Blocks', mine ? [['Configuration', '/'], ['Blocks', '']] : [['Blocks', '']])}<form><select name="channel">${options}</select> <button>Show</button></form><table cellpadding="4"><tr><th><th align="left">Block<th align="left">Status<th align="left">Added<th align="left">Wayback${rows}</table><p>${nav}`,
   );
 }
