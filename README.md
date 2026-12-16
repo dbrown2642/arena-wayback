@@ -8,7 +8,7 @@ Saves the source URL of each block in selected Are.na channels to the [Wayback M
 - `wayback_source`: the URL that was saved
 - `wayback_error`: why it failed, if it did
 
-Connection metadata isn't shown on the Are.na website but is accessible through the API. Private channels are not archived or stored.
+[Connection metadata](https://www.are.na/developers/explore/connection/getConnection) isn't shown on the Are.na website but is accessible through the API. Private channels are not archived or stored.
 
 Each user adds their own archive.org keys, so captures go through their own archive.org account.
 

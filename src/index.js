@@ -164,7 +164,7 @@ ${paused}${error ? `<p><strong>${esc(error)}</strong>` : ''}${url.searchParams.h
 <li><code>wayback_at</code>: when the snapshot was taken
 <li><code>wayback_source</code>: the URL that was saved
 <li><code>wayback_error</code>: why it failed, if it did</ul>
-<p>Connection metadata isn't shown on the Are.na website but is accessible through the API.
+<p><a href="https://www.are.na/developers/explore/connection/getConnection" target="_blank">Connection metadata</a> isn't shown on the Are.na website but is accessible through the API.
 <p>Private channels are not archived or stored. This tool stores your settings, your Are.na token and archive.org keys in encrypted form, and a record of each preserved block. You can delete all of it at any time from the bottom of this page. The source code is on <a href="https://github.com/dbrown2642/arena-wayback" target="_blank">GitHub</a>.
 <h3>Settings</h3>${channels}
 <h3>Wayback Machine</h3>${keys}
