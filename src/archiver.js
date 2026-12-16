@@ -233,7 +233,11 @@ export class Archiver extends DurableObject {
       ) b JOIN channels c ON c.id = b.channel_id WHERE ? IS NULL OR b.channel_id = ? ORDER BY b.connected_at DESC LIMIT 51 OFFSET ?`,
       id, id, (page - 1) * 50,
     );
-    return { channels, rows: rows.slice(0, 50), more: rows.length > 50, wait: await this.wait() };
+    const total = this.rows(
+      'SELECT count(*) n FROM (SELECT channel_id FROM results UNION ALL SELECT channel_id FROM jobs) b JOIN channels c ON c.id = b.channel_id WHERE ? IS NULL OR b.channel_id = ?',
+      id, id,
+    )[0].n;
+    return { channels, rows: rows.slice(0, 50), more: rows.length > 50, total, wait: await this.wait() };
   }
   // Milliseconds until the page should check again: soon during a run, else at the
   // next run; 0 when no channel is preserving.

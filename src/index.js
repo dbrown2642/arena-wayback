@@ -202,10 +202,12 @@ async function userPage(user, s, url, mine, ctx) {
     .map((r) => `<tr><td>${r.thumb ? `<img class="thumb" src="${esc(r.thumb)}" alt="" loading="lazy">` : '<div class="thumb"></div>'}<td nowrap>${esc(short(r.title || 'Untitled'))}<td class="${esc(r.status)}">${r.status === 'failed' ? `<abbr title="${esc(r.error ?? '')}">failed</abbr>` : esc(r.status)}<td nowrap data-label="Added">${esc(r.connected_at?.slice(0, 10))}${r.status === 'failed' ? `<td class="reason">${esc(r.error ?? '')}` : ''}<td>${[r.wayback_url && r.status !== 'failed' ? link(r.wayback_url, 'Wayback') : '', link(r.url, 'Original'), link(`https://www.are.na/block/${r.block_id}`, 'Are.na')].filter(Boolean).join(' ')}`)
     .join('');
   const q = (p) => `?${new URLSearchParams({ ...(ch && { channel: ch }), page: p })}`;
-  const nav = [n > 1 && `<a href="${q(n - 1)}">Previous</a>`, v.more && `<a href="${q(n + 1)}">Next</a>`].filter(Boolean).join(' ');
+  const first = (n - 1) * 50 + 1;
+  const range = v.rows.length && `${first}–${first + v.rows.length - 1} of ${v.total}`;
+  const nav = [n > 1 && `<a href="${q(n - 1)}">Previous</a>`, range, v.more && `<a href="${q(n + 1)}">Next</a>`].filter(Boolean).join(' ');
   return page(
     ctx,
     user,
-    `${header('Blocks', mine ? [['Configuration', '/'], ['Blocks', '']] : [['Blocks', '']])}${live(v.wait)}<form><select name="channel">${options}</select> <button>Show</button></form><br><div class="wide"><table class="blocks cards"><tr><th><th align="left">Block<th align="left">Status<th align="left">Added<th align="left">Links${rows}</table></div><p>${nav}`,
+    `${header('Blocks', mine ? [['Configuration', '/'], ['Blocks', '']] : [['Blocks', '']])}${live(v.wait)}<form><select name="channel">${options}</select> <button>Show</button></form><br><div class="wide"><table class="blocks cards"><tr><th><th align="left">Block<th align="left">Status<th align="left">Added<th align="left">Links${rows}</table><p>${nav}</div>`,
   );
 }
