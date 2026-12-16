@@ -210,6 +210,6 @@ async function userPage(user, s, url, mine, ctx) {
   return page(
     ctx,
     user,
-    `${header('Blocks', mine ? [['Configuration', '/'], ['Blocks', '']] : [['Blocks', '']])}${live(v.wait)}<form><select name="channel">${options}</select> <input type="search" name="q" value="${esc(term)}" placeholder="Title, URL or block ID"> <button>Show</button></form><br><div class="wide"><table class="blocks cards"><tr><th><th align="left">Block<th align="left">Connected<th align="left">Status<th align="left">Snapshot<th align="left">Source${rows}</table><p>${v.rows.length ? nav : term ? 'No blocks match.' : ''}</div>`,
+    `${header('Blocks', mine ? [['Configuration', '/'], ['Blocks', '']] : [['Blocks', '']])}${live(v.wait)}<form><select name="channel">${options}</select> <input type="search" name="q" value="${esc(term)}" placeholder="Title, URL or block ID"> <button>Search</button></form><br><div class="wide"><table class="blocks cards"><tr><th><th align="left">Block<th align="left">Connected<th align="left">Status<th align="left">Snapshot<th align="left">Source${rows}</table><p>${v.rows.length ? nav : term ? 'No blocks match.' : ''}</div>`,
   );
 }
