@@ -9,3 +9,6 @@ class_name = "Archiver"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Archiver"]
+
+[observability]
+enabled = true
