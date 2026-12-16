@@ -1,7 +1,7 @@
 export { Archiver } from './archiver.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-const link = (url, text) => (/^https?:\/\//i.test(url ?? '') ? `<a href="${esc(url)}">${esc(text)}</a>` : esc(text));
+const link = (url, text) => (/^https?:\/\//i.test(url ?? '') ? `<a href="${esc(url)}" target="_blank">${esc(text)}</a>` : esc(text));
 const cookie = (req, name) => req.headers.get('Cookie')?.match(new RegExp(`(?:^|; )${name}=([^;]*)`))?.[1];
 const setCookie = (name, value, maxAge) => `${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
 
