@@ -181,6 +181,7 @@ export class Archiver extends DurableObject {
       older: this.get('older') ?? 'now',
       channels: all ? channels : [...preserving, ...rest.slice(0, 25)],
       total: channels.length,
+      wait: await this.wait(),
     };
   }
   // Changes only the channels that were on the page (the keys of s.preserve).
@@ -218,7 +219,7 @@ export class Archiver extends DurableObject {
 
   // RPC: public pages
 
-  publicBlocks(slug, page) {
+  async publicBlocks(slug, page) {
     if (!this.ready()) return null;
     const channels = this.rows('SELECT id, slug, title FROM channels ORDER BY title');
     const id = channels.find((c) => c.slug === slug)?.id ?? null;
@@ -230,7 +231,17 @@ export class Archiver extends DurableObject {
       ) b JOIN channels c ON c.id = b.channel_id WHERE ? IS NULL OR b.channel_id = ? ORDER BY b.connected_at DESC LIMIT 51 OFFSET ?`,
       id, id, (page - 1) * 50,
     );
-    return { channels, rows: rows.slice(0, 50), more: rows.length > 50 };
+    return { channels, rows: rows.slice(0, 50), more: rows.length > 50, wait: await this.wait() };
+  }
+  // Milliseconds until the next run while there is work to do, else 0.
+  async wait() {
+    if (!this.rows('SELECT (SELECT count(*) FROM jobs) + (SELECT count(*) FROM channels WHERE backfill = 1) n')[0].n) return 0;
+    const at = (await this.ctx.storage.getAlarm()) ?? Date.now() + MIN;
+    return Math.max(at - Date.now(), 1000);
+  }
+  async progress() {
+    const counts = this.rows(`SELECT id, ${COUNTS} FROM channels c`).map((r) => [r.id, [r.saved, r.failed, r.pending]]);
+    return { channels: Object.fromEntries(counts), wait: await this.wait() };
   }
 
   // The loop
