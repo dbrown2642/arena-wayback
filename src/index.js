@@ -44,7 +44,7 @@ export default {
     if (a === 'auth' && b === 'callback') return callback(req, url, env, stub);
     if (a === 'logout' && req.method === 'POST') return redirect('/', [setCookie('s', '', 0)]);
     if (req.method !== 'GET') return notFound();
-    return b ? notFound() : userPage(a, stub(a), url);
+    return b ? notFound() : userPage(a, stub(a), url, me === a);
   },
 };
 
@@ -130,21 +130,21 @@ async function saveSettings(req, s) {
   return redirect(error ? `/?error=${encodeURIComponent(error)}` : action === 'save' ? '/?saved' : '/');
 }
 
-async function userPage(user, s, url) {
+async function userPage(user, s, url, mine) {
   const n = Math.max(1, Number(url.searchParams.get('page')) || 1);
   const ch = url.searchParams.get('channel') ?? '';
   const v = await s.publicBlocks(ch, n);
   if (!v) return notFound();
   const short = (t) => (t.length > 48 ? `${t.slice(0, 47)}…` : t);
   const options = [['', 'All channels'], ...v.channels.map((c) => [c.slug, c.title])].map(([slug, title]) => `<option value="${esc(slug)}"${slug === ch ? ' selected' : ''}>${esc(title)}`).join('');
-  const last = (r) => (r.status === 'failed' ? esc(short(r.error ?? '')) : r.wayback_url ? link(r.wayback_url, 'Wayback') : '');
+  const last = (r) => (r.status === 'failed' ? esc(short(r.error ?? '')) : r.wayback_url ? link(r.wayback_url, r.wayback_at?.slice(0, 10) ?? 'Wayback') : '');
   const rows = v.rows
-    .map((r) => `<tr><td>${r.thumb ? `<img src="${esc(r.thumb)}" width="40" height="40" alt="">` : ''}<td nowrap>${link(`https://www.are.na/block/${r.block_id}`, short(r.title || 'Untitled'))}<td>${esc(r.status)}<td nowrap>${esc((r.wayback_at ?? r.connected_at ?? '').slice(0, 10))}<td nowrap>${last(r)}`)
+    .map((r) => `<tr><td>${r.thumb ? `<img src="${esc(r.thumb)}" width="40" height="40" alt="">` : ''}<td nowrap>${link(`https://www.are.na/block/${r.block_id}`, short(r.title || 'Untitled'))}<td>${esc(r.status)}<td nowrap>${esc(r.connected_at?.slice(0, 10))}<td nowrap>${last(r)}`)
     .join('');
   const q = (p) => `?${new URLSearchParams({ ...(ch && { channel: ch }), page: p })}`;
   const nav = [n > 1 && `<a href="${q(n - 1)}">Previous</a>`, v.more && `<a href="${q(n + 1)}">Next</a>`].filter(Boolean).join(' ');
   return page(
     user,
-    `<h1>${esc(user)}</h1><form><select name="channel">${options}</select> <button>Show</button></form><table cellpadding="4">${rows}</table><p>${nav}`,
+    `${mine ? '<p><a href="/">Settings</a>' : ''}<h1>${esc(user)}</h1><form><select name="channel">${options}</select> <button>Show</button></form><table cellpadding="4"><tr><th><th align="left">Block<th align="left">Status<th align="left">Added<th align="left">Wayback${rows}</table><p>${nav}`,
   );
 }
