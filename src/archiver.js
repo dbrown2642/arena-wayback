@@ -221,21 +221,25 @@ export class Archiver extends DurableObject {
 
   // RPC: public pages
 
-  async publicBlocks(slug, page) {
+  // q matches a block's title or source URL, or its ID (also taken from an Are.na block URL).
+  async publicBlocks(slug, page, q = '') {
     if (!this.ready()) return null;
     const channels = this.rows('SELECT id, slug, title FROM channels ORDER BY title');
     const id = channels.find((c) => c.slug === slug)?.id ?? null;
+    const block = Number(q.match(/^\d+$/)?.[0] ?? q.match(/are\.na\/block\/(\d+)/)?.[1] ?? -1);
+    const match = "(? = '' OR b.title LIKE ? OR b.url LIKE ? OR b.block_id = ?)";
+    const terms = [q, `%${q}%`, `%${q}%`, block];
     const rows = this.rows(
       `SELECT b.*, c.title channel FROM (
         SELECT connection_id, channel_id, block_id, title, url, thumb, connected_at, status, wayback_url, wayback_at, error FROM results
         UNION ALL SELECT connection_id, channel_id, block_id, title, url, thumb, connected_at, 'pending', NULL, NULL, NULL FROM jobs WHERE state != 'write'
         UNION ALL SELECT connection_id, channel_id, block_id, title, url, thumb, connected_at, status, wayback_url, wayback_at, error FROM jobs WHERE state = 'write'
-      ) b JOIN channels c ON c.id = b.channel_id WHERE ? IS NULL OR b.channel_id = ? ORDER BY b.connected_at DESC LIMIT 51 OFFSET ?`,
-      id, id, (page - 1) * 50,
+      ) b JOIN channels c ON c.id = b.channel_id WHERE (? IS NULL OR b.channel_id = ?) AND ${match} ORDER BY b.connected_at DESC LIMIT 51 OFFSET ?`,
+      id, id, ...terms, (page - 1) * 50,
     );
     const total = this.rows(
-      'SELECT count(*) n FROM (SELECT channel_id FROM results UNION ALL SELECT channel_id FROM jobs) b JOIN channels c ON c.id = b.channel_id WHERE ? IS NULL OR b.channel_id = ?',
-      id, id,
+      `SELECT count(*) n FROM (SELECT channel_id, block_id, title, url FROM results UNION ALL SELECT channel_id, block_id, title, url FROM jobs) b JOIN channels c ON c.id = b.channel_id WHERE (? IS NULL OR b.channel_id = ?) AND ${match}`,
+      id, id, ...terms,
     )[0].n;
     return { channels, rows: rows.slice(0, 50), more: rows.length > 50, total, wait: await this.wait() };
   }
