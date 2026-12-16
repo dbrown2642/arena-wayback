@@ -10,7 +10,7 @@ const CAP = { fetch: 45, submit: 6, write: 25 };
 const RESULT = 'connection_id, channel_id, block_id, title, url, connected_at, status, wayback_url, wayback_at, error, thumb';
 const COUNTS = `(SELECT count(*) FROM results r WHERE r.channel_id = c.id AND r.status != 'failed') saved,
   (SELECT count(*) FROM results r WHERE r.channel_id = c.id AND r.status = 'failed') failed,
-  (SELECT count(*) FROM jobs j WHERE j.channel_id = c.id) pending`;
+  CASE WHEN c.backfill = 1 THEN NULL ELSE (SELECT count(*) FROM jobs j WHERE j.channel_id = c.id) END pending`;
 
 // Account-level SPN2 errors: back off instead of counting against the block.
 const ACCOUNT_ERROR = /user-session-limit|max-daily-bandwidth|celery|already reached the limit|cannot start capture|captures per day/i;
@@ -36,10 +36,10 @@ export class Archiver extends DurableObject {
     sql.exec('CREATE TABLE IF NOT EXISTS jobs (connection_id INTEGER PRIMARY KEY, channel_id INTEGER, block_id INTEGER, title TEXT, url TEXT, created_at TEXT, connected_at TEXT, state TEXT, spn_job TEXT, attempts INTEGER DEFAULT 0, next_at INTEGER DEFAULT 0, status TEXT, wayback_url TEXT, wayback_at TEXT, error TEXT)');
     sql.exec('CREATE TABLE IF NOT EXISTS results (connection_id INTEGER PRIMARY KEY, channel_id INTEGER, block_id INTEGER, title TEXT, url TEXT, connected_at TEXT, status TEXT, wayback_url TEXT, wayback_at TEXT, error TEXT)');
     sql.exec('CREATE TABLE IF NOT EXISTS owned (id INTEGER PRIMARY KEY, slug TEXT, title TEXT, visibility TEXT, updated_at TEXT)');
-    sql.exec('CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, at TEXT, channel_id INTEGER, connection_id INTEGER, url TEXT, action TEXT, result TEXT)');
-    for (const t of ['jobs', 'results']) {
+    sql.exec('DROP TABLE IF EXISTS events');
+    for (const [t, col] of [['jobs', 'thumb TEXT'], ['results', 'thumb TEXT'], ['jobs', 'existing INTEGER DEFAULT 0']]) {
       try {
-        sql.exec(`ALTER TABLE ${t} ADD COLUMN thumb TEXT`);
+        sql.exec(`ALTER TABLE ${t} ADD COLUMN ${col}`);
       } catch {}
     }
     // A retry waits at most 10 minutes.
@@ -185,6 +185,8 @@ export class Archiver extends DurableObject {
       older: this.get('older') ?? 'now',
       channels: all ? channels : [...preserving, ...rest.slice(0, 25)],
       total: channels.length,
+      limit: this.limit(),
+      quota: this.quota(),
       wait: await this.wait(),
     };
   }
@@ -224,14 +226,14 @@ export class Archiver extends DurableObject {
   // RPC: public pages
 
   // q matches a block's title or source URL, or its ID (also taken from an Are.na block URL).
-  async publicBlocks(slug, page, q = '', follow = false) {
+  async publicBlocks(slug, page, q = '', follow = false, failed = false) {
     if (follow && this.running) await this.done;
     if (!this.ready()) return null;
     const channels = this.rows('SELECT id, slug, title FROM channels ORDER BY title');
     const id = channels.find((c) => c.slug === slug)?.id ?? null;
     const block = Number(q.match(/^\d+$/)?.[0] ?? q.match(/are\.na\/block\/(\d+)/)?.[1] ?? -1);
-    const match = "(? = '' OR b.title LIKE ? OR b.url LIKE ? OR b.block_id = ?)";
-    const terms = [q, `%${q}%`, `%${q}%`, block];
+    const match = "(? = '' OR b.title LIKE ? OR b.url LIKE ? OR b.block_id = ?) AND (? = 0 OR b.status = 'failed')";
+    const terms = [q, `%${q}%`, `%${q}%`, block, failed ? 1 : 0];
     const rows = this.rows(
       `SELECT b.*, c.title channel FROM (
         SELECT connection_id, channel_id, block_id, title, url, thumb, connected_at, status, wayback_url, wayback_at, error FROM results
@@ -241,10 +243,10 @@ export class Archiver extends DurableObject {
       id, id, ...terms, (page - 1) * 50,
     );
     const total = this.rows(
-      `SELECT count(*) n FROM (SELECT channel_id, block_id, title, url FROM results UNION ALL SELECT channel_id, block_id, title, url FROM jobs) b JOIN channels c ON c.id = b.channel_id WHERE (? IS NULL OR b.channel_id = ?) AND ${match}`,
+      `SELECT count(*) n FROM (SELECT channel_id, block_id, title, url, status FROM results UNION ALL SELECT channel_id, block_id, title, url, CASE WHEN state = 'write' THEN status ELSE 'pending' END FROM jobs) b JOIN channels c ON c.id = b.channel_id WHERE (? IS NULL OR b.channel_id = ?) AND ${match}`,
       id, id, ...terms,
     )[0].n;
-    return { channels, rows: rows.slice(0, 50), more: rows.length > 50, total, wait: await this.wait() };
+    return { channels, rows: rows.slice(0, 50), more: rows.length > 50, total, quota: this.quota(), wait: await this.wait() };
   }
   // Milliseconds until the page should check again: at once during a run (the check
   // then waits for the run to end), else at the next run; 0 when no channel is preserving.
@@ -257,7 +259,7 @@ export class Archiver extends DurableObject {
   async progress() {
     if (this.running) await this.done;
     const counts = this.rows(`SELECT id, ${COUNTS} FROM channels c`).map((r) => [r.id, [r.saved, r.failed, r.pending]]);
-    return { channels: Object.fromEntries(counts), wait: await this.wait() };
+    return { channels: Object.fromEntries(counts), quota: this.quota(), wait: await this.wait() };
   }
 
   // The loop
@@ -296,7 +298,9 @@ export class Archiver extends DurableObject {
     } catch (e) {
       if (!(e instanceof Stop)) throw e;
     }
-    const due = this.rows("SELECT count(*) n FROM jobs WHERE state != 'queued' OR next_at <= ?", Date.now())[0].n;
+    const due =
+      this.rows("SELECT count(*) n FROM jobs WHERE state != 'queued' OR (next_at <= ? AND (existing = 0 OR attempts > 0 OR ?))", Date.now(), this.left() > 0 ? 1 : 0)[0].n +
+      this.rows('SELECT count(*) n FROM channels WHERE backfill = 1')[0].n;
     console.log(JSON.stringify({ ...b, due, arena_until: this.get('arena_until'), ia_until: this.get('ia_until'), paused: this.get('paused') }));
     return due ? MIN : 5 * MIN;
   }
@@ -339,17 +343,41 @@ export class Archiver extends DurableObject {
     }
   }
 
+  // Finds every existing block of a channel before any of them is counted as pending,
+  // up to 20 pages a run, leaving room in the run for captures.
   async backfill(b) {
-    if (this.rows('SELECT count(*) n FROM jobs')[0].n >= 50) return;
-    const ch = this.rows('SELECT * FROM channels WHERE backfill = 1 LIMIT 1')[0];
-    if (!ch || !(await this.checkChannel(b, ch.id))) return;
-    const { data } = await this.arena(b, `/channels/${ch.id}/contents?sort=created_at_asc&per=100&page=${ch.backfill_page}`);
-    if (!data) return;
-    for (const item of data.data) if (item.connection) this.consider(item, ch.id);
-    this.rows('UPDATE channels SET backfill = ?, backfill_page = ? WHERE id = ?', data.meta.has_more_pages ? 1 : 2, ch.backfill_page + 1, ch.id);
+    for (const ch of this.rows('SELECT * FROM channels WHERE backfill = 1')) {
+      if (!(await this.checkChannel(b, ch.id))) continue;
+      for (let page = ch.backfill_page; b.fetch < 20; page++) {
+        const { data } = await this.arena(b, `/channels/${ch.id}/contents?sort=created_at_asc&per=100&page=${page}`);
+        if (!data) return;
+        for (const item of data.data) if (item.connection) this.consider(item, ch.id, 1);
+        this.rows('UPDATE channels SET backfill = ?, backfill_page = ? WHERE id = ?', data.meta.has_more_pages ? 1 : 2, page + 1, ch.id);
+        if (!data.meta.has_more_pages) break;
+      }
+    }
   }
 
-  consider(item, channelId) {
+  // Existing blocks are limited per UTC day; new blocks are not.
+  limit() {
+    return Number(this.env.DAILY_EXISTING_LIMIT) || 750;
+  }
+  left() {
+    const today = now().slice(0, 10);
+    return this.get('existing_day') === today ? this.limit() - Number(this.get('existing_done')) : this.limit();
+  }
+  // Today's use of the limit, while any channel includes existing blocks; resume is set once it is used up.
+  quota() {
+    if (!this.rows('SELECT 1 FROM channels WHERE backfill > 0 LIMIT 1').length) return null;
+    const used = this.limit() - this.left();
+    return { used, limit: this.limit(), resume: used >= this.limit() ? new Date().setUTCHours(24, 0, 0, 0) : 0 };
+  }
+  useExisting() {
+    this.set('existing_done', this.limit() - this.left() + 1);
+    this.set('existing_day', now().slice(0, 10));
+  }
+
+  consider(item, channelId, existing = 0) {
     const c = item.connection;
     const thumb = item.image?.small?.src ?? '';
     const md = c.metadata;
@@ -366,8 +394,7 @@ export class Archiver extends DurableObject {
     }
     if (!/^https?:/i.test(url) || /(^|\.)are\.na$/i.test(host)) return;
     if (this.get('trigger') === 'my_new_blocks' && String(item.user?.id) !== this.get('user_id')) return;
-    this.rows("INSERT OR IGNORE INTO jobs (connection_id, channel_id, block_id, title, url, created_at, connected_at, state) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued')", c.id, channelId, item.id, item.title, url, item.created_at, c.connected_at);
-    this.rows('UPDATE jobs SET thumb = ? WHERE connection_id = ?', thumb, c.id);
+    this.rows("INSERT INTO jobs (connection_id, channel_id, block_id, title, url, created_at, connected_at, thumb, existing, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued') ON CONFLICT DO UPDATE SET thumb = excluded.thumb WHERE thumb IS NOT excluded.thumb", c.id, channelId, item.id, item.title, url, item.created_at, c.connected_at, thumb, existing);
   }
 
   async capture(b) {
@@ -377,13 +404,18 @@ export class Archiver extends DurableObject {
       else if (s.status === 'error' && ACCOUNT_ERROR.test(`${s.status_ext} ${s.message}`)) this.backoff(j, s);
       else if (s.status === 'error' || Date.now() - j.next_at > 60 * MIN) this.retry(j, s.message || s.status_ext || 'timed out');
     }
-    const queued = this.rows("SELECT * FROM jobs WHERE state = 'queued' AND next_at <= ? ORDER BY connected_at LIMIT 10", Date.now());
+    // New blocks first; existing ones only while today's limit lasts.
+    const queued = this.rows("SELECT * FROM jobs WHERE state = 'queued' AND next_at <= ? AND (existing = 0 OR attempts > 0 OR ?) ORDER BY existing, connected_at LIMIT 10", Date.now(), this.left() > 0 ? 1 : 0);
     if (!queued.length || (Number(this.get('ia_until')) || 0) > Date.now()) return;
     // Sliding one-minute window across runs, and only as many as archive.org says are free.
     const recent = JSON.parse(this.get('spn_times') ?? '[]').filter((t) => t > Date.now() - MIN);
     const slots = Math.min(CAP.submit - recent.length, (await this.wayback(b, `${WAYBACK}/save/status/user?_t=${Date.now()}`)).available ?? 0);
     for (const j of queued) {
       if (!(await this.checkChannel(b, j.channel_id))) continue;
+      if (j.existing && !j.attempts) {
+        if (this.left() <= 0) continue;
+        this.useExisting();
+      }
       if (this.get('older') === 'original' && Date.parse(j.created_at) < Date.now() - DAY) {
         const hit = await this.closest(b, j);
         if (hit) {
@@ -423,18 +455,15 @@ export class Archiver extends DurableObject {
     const daily = /daily|per day/i.test(`${s.status_ext} ${s.message}`);
     this.set('ia_until', daily ? new Date().setUTCHours(24, 0, 0, 0) : Date.now() + 10 * MIN);
     this.rows("UPDATE jobs SET attempts = attempts - (state = 'submitted'), state = 'queued', next_at = 0 WHERE connection_id = ?", j.connection_id);
-    this.log(j, 'backoff', s.status_ext || s.message);
   }
 
   retry(j, error) {
     if (j.attempts > RETRY_AFTER.length) return this.settle(j, 'failed', null, null, error);
     this.rows("UPDATE jobs SET state = 'queued', next_at = ?, error = ? WHERE connection_id = ?", Date.now() + RETRY_AFTER[j.attempts - 1], error, j.connection_id);
-    this.log(j, 'retry', error);
   }
 
   settle(j, status, waybackUrl, waybackAt, error = null) {
     this.rows("UPDATE jobs SET state = 'write', status = ?, wayback_url = ?, wayback_at = ?, error = ? WHERE connection_id = ?", status, waybackUrl, waybackAt, error, j.connection_id);
-    this.log(j, status, waybackUrl ?? error);
   }
 
   async writeBack(b) {
@@ -443,7 +472,6 @@ export class Archiver extends DurableObject {
       b.write++;
       const metadata = { wayback_status: j.status, wayback_url: j.wayback_url, wayback_at: j.wayback_at, wayback_source: j.url, wayback_error: j.error };
       const { res } = await this.arena(b, `/connections/${j.connection_id}`, { method: 'PUT', body: JSON.stringify({ metadata }) });
-      this.log(j, 'write', String(res.status));
       if (res.ok) this.rows(`INSERT OR REPLACE INTO results (${RESULT}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, j.connection_id, j.channel_id, j.block_id, j.title, j.url, j.connected_at, j.status, j.wayback_url, j.wayback_at, j.error, j.thumb);
       if (res.ok || res.status === 403 || res.status === 404) this.rows('DELETE FROM jobs WHERE connection_id = ?', j.connection_id);
     }
@@ -467,11 +495,8 @@ export class Archiver extends DurableObject {
     this.rows('DELETE FROM results WHERE connection_id = ?', id);
     await this.wake();
   }
-  log(j, action, result) {
-    this.rows('INSERT INTO events (at, channel_id, connection_id, url, action, result) VALUES (?, ?, ?, ?, ?, ?)', now(), j.channel_id, j.connection_id, j.url, action, result);
-  }
 
   purge(id) {
-    for (const t of ['channels', 'jobs', 'results', 'events']) this.rows(`DELETE FROM ${t} WHERE ${t === 'channels' ? 'id' : 'channel_id'} = ?`, id);
+    for (const t of ['channels', 'jobs', 'results']) this.rows(`DELETE FROM ${t} WHERE ${t === 'channels' ? 'id' : 'channel_id'} = ?`, id);
   }
 }

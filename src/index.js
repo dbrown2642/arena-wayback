@@ -21,20 +21,23 @@ const ABOUT = `<p>Saves the source URL of each block in the selected channels to
 const LIVE = `<script>
 const live = document.getElementById('live');
 const at = (ms) => new Date(Date.now() + ms).toLocaleTimeString();
-const show = (wait) => (live.textContent = \`Updated \${at(0)}.\${wait ? \` Next update at \${at(wait + 2000)}.\` : ''}\`);
+const quota = ({ used, limit, resume } = live.dataset) => (used ? \` Existing blocks today: \${used}/\${limit}.\${+resume ? \` Continues at \${new Date(+resume).toLocaleTimeString()}.\` : ''}\` : '');
+const show = (wait) => (live.textContent = \`Updated \${at(0)}.\${wait ? \` Next update at \${at(wait + 2000)}.\` : ''}\${quota()}\`);
 const apply = async () => {
   if (live.dataset.src) {
     const r = await (await fetch(live.dataset.src)).json();
     for (const [id, counts] of Object.entries(r.channels)) {
       const cells = document.querySelectorAll(\`tr[data-channel="\${id}"] td[data-unit]\`);
-      counts.forEach((n, i) => cells[i] && (cells[i].textContent = n));
+      counts.forEach((n, i) => cells[i] && ((cells[i].textContent = n ?? 'Finding blocks'), cells[i].classList.toggle('finding', n == null)));
     }
+    if (r.quota) Object.assign(live.dataset, r.quota);
     return r.wait;
   }
   const u = new URL(location.href);
   u.searchParams.set('live', '');
   const doc = new DOMParser().parseFromString(await (await fetch(u)).text(), 'text/html');
   document.querySelector('.wide').replaceWith(doc.querySelector('.wide'));
+  Object.assign(live.dataset, doc.getElementById('live')?.dataset ?? {});
   return Number(doc.getElementById('live')?.dataset.wait) || 0;
 };
 const update = async () => {
@@ -54,11 +57,11 @@ const update = async () => {
 show(Number(live.dataset.wait));
 setTimeout(update, Number(live.dataset.wait) + 2000);
 </script>`;
-const live = (wait, src) => (wait ? `<p id="live" data-wait="${wait}"${src ? ` data-src="${src}"` : ''}>` : '');
+const live = (wait, src, quota) => (wait ? `<p id="live" data-wait="${wait}"${src ? ` data-src="${src}"` : ''}${quota ? ` data-used="${quota.used}" data-limit="${quota.limit}" data-resume="${quota.resume}"` : ''}>` : '');
 
 function page(ctx, title, body, status = 200) {
   const footer = `<p><br><form action="/theme" onchange="this.submit()"><small>Theme: ${Object.keys(THEMES).map((t) => `<label><input type="radio" name="theme" value="${t}"${t === ctx.theme ? ' checked' : ''}> ${t}</label>`).join(' ')}<input type="hidden" name="to" value="${esc(ctx.to)}"></small></form>${ctx.me ? '<p><small><a href="/logout">Sign out</a></small>' : ''}`;
-  const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="${THEMES[ctx.theme]}"><title>${esc(title === 'Arena Wayback' ? title : `${title} | Arena Wayback`)}</title><script type="speculationrules">{"prefetch":[{"where":{"and":[{"href_matches":"/*"},{"not":{"href_matches":"/logout"}},{"not":{"href_matches":"/login"}}]},"eagerness":"moderate"}]}</script><style>body { max-width: 800px; margin: 1em auto; padding: 0 8px; font-family: system-ui, sans-serif; font-size: 1.125em; line-height: 1.5 } table { border-spacing: 0 } td, th { padding: .25em 1em .25em 0 } .wide { overflow-x: auto } select, button, input { font-family: inherit } .saved { color: light-dark(#1a7f37, #3fb950) } .failed { color: light-dark(#cf222e, #f85149) } .pending { color: light-dark(#9a6700, #d29922) } .thumb { display: block; width: 28px; height: 28px; object-fit: cover; box-sizing: border-box } img.thumb { background: light-dark(#ddd, #444) } div.thumb { border: 1px solid GrayText } .reason { display: none } .blocks { width: 100% } .title { width: 100%; max-width: 0 } .title div { display: flex; gap: .5em; align-items: baseline } .title span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap } #live { font-size: smaller; color: GrayText } code { font-family: ui-monospace, monospace } .filter { display: flex; flex-wrap: wrap; gap: .5em } @media (max-width: 600px) { select, button, input { font: inherit } .stack td { display: block; padding: 0 } .stack td:last-child { margin-bottom: .6em } .cards tr:first-child { display: none } .cards tr { display: block; position: relative; padding: .6em 0 } .cards td { display: inline-block; padding: 0 .75em 0 0 } .cards td:empty { display: none } .cards td:first-child, .channels td:nth-child(2), .blocks td:last-child { display: block; margin-bottom: .2em } .blocks tr { padding-left: calc(28px + .75em) } .blocks td:first-child { position: absolute; left: 0 } .blocks td:nth-child(2) { display: block; max-width: none; width: auto; margin-bottom: .2em } .cards, .cards tbody { display: block } .title div { display: block } .title span { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical } .blocks td[data-label=Connected] { display: block } .blocks td.reason { display: block; margin-bottom: .2em } td[data-label]::before { content: attr(data-label) ' '; color: GrayText } td[data-unit]:not(:empty)::after { content: ' ' attr(data-unit) } }</style>${body}${footer}${body.includes('id="live"') ? LIVE : ''}`;
+  const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="${THEMES[ctx.theme]}"><title>${esc(title === 'Arena Wayback' ? title : `${title} | Arena Wayback`)}</title><script type="speculationrules">{"prefetch":[{"where":{"and":[{"href_matches":"/*"},{"not":{"href_matches":"/logout"}},{"not":{"href_matches":"/login"}}]},"eagerness":"moderate"}]}</script><style>body { max-width: 800px; margin: 1em auto; padding: 0 8px; font-family: system-ui, sans-serif; font-size: 1.125em; line-height: 1.5 } table { border-spacing: 0 } td, th { padding: .25em 1em .25em 0 } .wide { overflow-x: auto } select, button, input { font-family: inherit } .saved { color: light-dark(#1a7f37, #3fb950) } .failed { color: light-dark(#cf222e, #f85149) } .pending { color: light-dark(#9a6700, #d29922) } .thumb { display: block; width: 28px; height: 28px; object-fit: cover; box-sizing: border-box } img.thumb { background: light-dark(#ddd, #444) } div.thumb { border: 1px solid GrayText } .reason { display: none } .blocks { width: 100% } .title { width: 100%; max-width: 0 } .title div { display: flex; gap: .5em; align-items: baseline } .title span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap } #live { font-size: smaller; color: GrayText } code { font-family: ui-monospace, monospace } .filter { display: flex; flex-wrap: wrap; gap: .5em } @media (max-width: 600px) { select, button, input { font: inherit } .stack td { display: block; padding: 0 } .stack td:last-child { margin-bottom: .6em } .cards tr:first-child { display: none } .cards tr { display: block; position: relative; padding: .6em 0 } .cards td { display: inline-block; padding: 0 .75em 0 0 } .cards td:empty { display: none } .cards td:first-child, .channels td:nth-child(2), .blocks td:last-child { display: block; margin-bottom: .2em } .blocks td:first-child { display: block; margin-bottom: .4em } .blocks td:nth-child(2) { display: block; max-width: none; width: auto; margin-bottom: .2em } .cards, .cards tbody { display: block } .title div { display: block } .title span { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical } .blocks td[data-label=Connected] { display: block } .blocks td.reason { display: block; margin-bottom: .2em } td[data-label]::before { content: attr(data-label) ' '; color: GrayText } td[data-unit]:not(:empty)::after { content: ' ' attr(data-unit) } td.finding::after { content: none !important } }</style>${body}${footer}${body.includes('id="live"') ? LIVE : ''}`;
   return new Response(html, { status, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
 }
 
@@ -161,7 +164,7 @@ async function settings(me, s, url, ctx) {
   const option = (c, value, label) => `<option value="${value}"${c.preserve === value ? ' selected' : ''}>${label}`;
   const n = (c, k) => (c.preserve === 'off' ? '' : c[k]);
   const rows = v.channels
-    .map((c) => `<tr data-channel="${c.id}"><td>${esc(c.title)}<td><select name="preserve-${c.id}">${option(c, 'off', 'Off')}${option(c, 'new', 'New')}${option(c, 'all', 'New and existing')}</select><td align="right" class="saved" data-unit="saved">${n(c, 'saved')}<td align="right" class="failed" data-unit="failed">${n(c, 'failed')}<td align="right" class="pending" data-unit="pending">${n(c, 'pending')}`)
+    .map((c) => `<tr data-channel="${c.id}"><td>${esc(c.title)}<td><select name="preserve-${c.id}">${option(c, 'off', 'Off')}${option(c, 'new', 'New')}${option(c, 'all', 'New and existing')}</select><td align="right" class="saved" data-unit="saved">${n(c, 'saved')}<td align="right" class="failed" data-unit="failed">${n(c, 'failed')}${c.preserve !== 'off' && c.pending == null ? '<td align="right" class="pending finding" data-unit="pending">Finding blocks' : `<td align="right" class="pending" data-unit="pending">${n(c, 'pending')}`}`)
     .join('');
   const more = !all && v.total > v.channels.length ? `<p><a href="/?all">Show all ${v.total} channels</a>` : '';
   const channels = v.ia
@@ -170,12 +173,13 @@ async function settings(me, s, url, ctx) {
 <tr><td>Wayback preference<td>${choice('older', v.older, [['now', "Today's version"], ['original', 'Within 30 days of block creation']])}</table>
 <p><button>Save</button>
 <div class="wide"><table class="channels cards"><tr><th align="left">Channel<th align="left">Preserve connections<th>Saved<th>Failed<th>Pending${rows}</table></div>${more}
+<p>Existing blocks are saved after new ones, up to ${v.limit} a day.
 <p><button>Save</button></form>`
     : '<p>Available once the Wayback Machine is connected.';
   return page(
     ctx,
     'Configuration',
-    `${header('Configuration', [['Configuration', '/'], ['Blocks', `/${esc(me)}`]])}${live(v.wait, '/counts')}
+    `${header('Configuration', [['Configuration', '/'], ['Blocks', `/${esc(me)}`]])}${live(v.wait, '/counts', v.quota)}
 ${paused}${error ? `<p><strong>${esc(error)}</strong>` : ''}${url.searchParams.has('saved') ? '<p><strong>Saved.</strong>' : ''}
 ${ABOUT}
 <h3>Settings</h3>${channels}
@@ -207,19 +211,20 @@ async function userPage(user, s, url, mine, ctx) {
   const n = Math.max(1, Number(url.searchParams.get('page')) || 1);
   const ch = url.searchParams.get('channel') ?? '';
   const term = (url.searchParams.get('q') ?? '').trim();
-  const v = await s.publicBlocks(ch, n, term, url.searchParams.has('live'));
+  const failed = url.searchParams.has('failed');
+  const v = await s.publicBlocks(ch, n, term, url.searchParams.has('live'), failed);
   if (!v) return notFound(ctx);
   const options = [['', 'All channels'], ...v.channels.map((c) => [c.slug, c.title])].map(([slug, title]) => `<option value="${esc(slug)}"${slug === ch ? ' selected' : ''}>${esc(title)}`).join('');
   const rows = v.rows
     .map((r) => `<tr><td>${r.thumb ? `<img class="thumb" src="${esc(r.thumb)}" alt="" loading="lazy">` : '<div class="thumb"></div>'}<td class="title"><div><span>${esc(r.title || 'Untitled')}</span>${/^https?:\/\//i.test(r.url ?? '') ? ` <a href="${esc(r.url)}" target="_blank">source</a>` : ''}</div><td class="${esc(r.status)}">${r.status === 'failed' ? `<abbr title="${esc(r.error ?? '')}">failed</abbr>` : esc(r.status)}<td nowrap data-label="Snapshot">${r.status === 'saved' && r.wayback_url ? link(r.wayback_url, r.wayback_at?.slice(0, 10) ?? 'Wayback') : r.status === 'failed' && mine ? `<form method="post" action="/retry?${new URLSearchParams({ to: url.pathname + url.search })}"><input type="hidden" name="id" value="${r.connection_id}"><button>Retry</button></form>` : ''}<td nowrap data-label="Connected">${link(`https://www.are.na/block/${r.block_id}`, r.connected_at?.slice(0, 10) ?? '')}${r.status === 'failed' ? `<td class="reason">${esc(r.error ?? '')}` : ''}`)
     .join('');
-  const q = (p) => `?${new URLSearchParams({ ...(ch && { channel: ch }), ...(term && { q: term }), page: p })}`;
+  const q = (p) => `?${new URLSearchParams({ ...(ch && { channel: ch }), ...(term && { q: term }), ...(failed && { failed: '' }), page: p })}`;
   const first = (n - 1) * 50 + 1;
   const range = v.rows.length && `${first}–${first + v.rows.length - 1} of ${v.total}`;
   const nav = [n > 1 && `<a href="${q(n - 1)}">Previous</a>`, range, v.more && `<a href="${q(n + 1)}">Next</a>`].filter(Boolean).join(' ');
   return page(
     ctx,
     mine ? 'Blocks' : `${user}'s blocks`,
-    `${header('Blocks', mine ? [['Configuration', '/'], ['Blocks', '']] : [['Blocks', '']])}${live(v.wait)}<form class="filter"><select name="channel">${options}</select> <input type="search" name="q" value="${esc(term)}" placeholder="Title, URL or block ID"> <button>Search</button></form><br><div class="wide"><table class="blocks cards"><tr><th><th align="left">Block<th align="left">Status<th align="left">Snapshot<th align="left">Connected${rows}</table><p>${v.rows.length ? nav : term ? 'No blocks match.' : ''}</div>`,
+    `${header('Blocks', mine ? [['Configuration', '/'], ['Blocks', '']] : [['Blocks', '']])}${live(v.wait, '', mine && v.quota)}<form class="filter"><select name="channel">${options}</select> <input type="search" name="q" value="${esc(term)}" placeholder="Title, URL or block ID"> <label><input type="checkbox" name="failed"${failed ? ' checked' : ''}> Failed only</label> <button>Search</button></form><br><div class="wide"><table class="blocks cards"><tr><th><th align="left">Block<th align="left">Status<th align="left">Snapshot<th align="left">Connected${rows}</table><p>${v.rows.length ? nav : term || failed ? 'No blocks match.' : ''}</div>`,
   );
 }

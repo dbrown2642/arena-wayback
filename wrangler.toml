@@ -10,5 +10,8 @@ class_name = "Archiver"
 tag = "v1"
 new_sqlite_classes = ["Archiver"]
 
+[vars]
+DAILY_EXISTING_LIMIT = "750"
+
 [observability]
 enabled = true

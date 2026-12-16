@@ -12,6 +12,8 @@ Saves the source URL of each block in selected Are.na channels to the [Wayback M
 
 Each user adds their own archive.org keys, so captures go through their own archive.org account.
 
+With "New and existing", new blocks are saved first. Existing blocks are saved at most 750 a day per user, with the day starting at midnight UTC. This keeps a large backlog within the Cloudflare free plan's daily limits. Change the number with `DAILY_EXISTING_LIMIT` in `wrangler.toml`.
+
 ## Run your own copy
 
 1. `npm install`, then `npx wrangler deploy`. Note the workers.dev URL it prints.
