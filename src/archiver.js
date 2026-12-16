@@ -233,9 +233,9 @@ export class Archiver extends DurableObject {
     );
     return { channels, rows: rows.slice(0, 50), more: rows.length > 50, wait: await this.wait() };
   }
-  // Milliseconds until the next run while there is work to do, else 0.
+  // Milliseconds until the next run while any channel is preserving, else 0.
   async wait() {
-    if (!this.rows('SELECT (SELECT count(*) FROM jobs) + (SELECT count(*) FROM channels WHERE backfill = 1) n')[0].n) return 0;
+    if (!this.rows('SELECT count(*) n FROM channels')[0].n) return 0;
     const at = (await this.ctx.storage.getAlarm()) ?? Date.now() + MIN;
     return Math.max(at - Date.now(), 1000);
   }

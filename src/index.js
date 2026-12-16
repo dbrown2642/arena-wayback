@@ -8,7 +8,7 @@ const setCookie = (name, value, maxAge) => `${name}=${value}; Path=/; HttpOnly; 
 // Follows the device's light or dark setting unless a theme is picked in the footer.
 const THEMES = { Auto: 'light dark', Light: 'light', Dark: 'dark' };
 
-// Refreshes the counts or the blocks table just after each background run, while there is work.
+// Refreshes the counts or the blocks table just after each background run.
 const LIVE = `<script>
 const live = document.getElementById('live');
 const at = (ms) => new Date(Date.now() + ms).toLocaleTimeString();
