@@ -44,7 +44,7 @@ export default {
     if (a === 'auth' && b === 'callback') return callback(req, url, env, stub);
     if (a === 'logout' && req.method === 'POST') return redirect('/', [setCookie('s', '', 0)]);
     if (req.method !== 'GET') return notFound();
-    return b ? channelPage(a, b, stub(a), url) : userPage(a, stub(a));
+    return b ? notFound() : userPage(a, stub(a), url);
   },
 };
 
@@ -89,18 +89,17 @@ async function settings(me, s, url) {
 <p><b>What these keys allow:</b> they don't just save pages. They can also upload to and edit items in your archive.org account. This site uses them only for Save Page Now. They're stored encrypted, and you can remove them here at any time.`;
   const choice = (name, current, opts) => `<select name="${name}">${opts.map(([value, label]) => `<option value="${value}"${value === current ? ' selected' : ''}>${label}`).join('')}</select>`;
   const option = (c, value, label) => `<option value="${value}"${c.preserve === value ? ' selected' : ''}>${label}`;
-  const status = (c) => (c.preserve === 'off' ? '' : c.preserve === 'new' ? `since ${esc(c.since?.slice(0, 10))}` : `${c.backfilling ? c.checked : c.total}/${c.total}`);
+  const n = (c, k) => (c.preserve === 'off' ? '' : c[k]);
   const rows = v.channels
-    .map((c) => `<tr><td>${esc(c.title)}<td><select name="preserve-${c.id}">${option(c, 'off', 'Off')}${option(c, 'new', 'New connections')}${option(c, 'all', 'New and existing connections')}</select><td>${status(c)}`)
+    .map((c) => `<tr><td>${esc(c.title)}<td><select name="preserve-${c.id}">${option(c, 'off', 'Off')}${option(c, 'new', 'New connections')}${option(c, 'all', 'New and existing connections')}</select><td align="right">${n(c, 'saved')}<td align="right">${n(c, 'failed')}<td align="right">${n(c, 'pending')}`)
     .join('');
   const channels = v.ia
     ? `<form method="post"><input type="hidden" name="action" value="save">
 <table cellpadding="4"><tr><td>Whose blocks<td>${choice('trigger', v.trigger, [['any_connection', 'Any owner'], ['my_new_blocks', 'Created by me']])}
 <tr><td>Wayback preference<td>${choice('older', v.older, [['now', "Today's version"], ['original', 'Within 30 days of block creation']])}</table>
 <p><button>Save</button>
-<table cellpadding="4"><tr><th align="left">Channel<th align="left">Preserve<th align="left">Status${rows}</table>
-<p><button>Save</button></form>
-<p>${v.pending} pending.`
+<table cellpadding="4"><tr><th align="left">Channel<th align="left">Preserve<th>Saved<th>Failed<th>Pending${rows}</table>
+<p><button>Save</button></form>`
     : '<p>Available once the Wayback Machine is connected.';
   return page(
     'arena-wayback',
@@ -131,23 +130,21 @@ async function saveSettings(req, s) {
   return redirect(error ? `/?error=${encodeURIComponent(error)}` : action === 'save' ? '/?saved' : '/');
 }
 
-async function userPage(user, s) {
-  const channels = await s.publicIndex();
-  if (!channels) return notFound();
-  const rows = channels.map((c) => `<tr><td><a href="/${esc(user)}/${esc(c.slug)}">${esc(c.title)}</a><td>${c.saved}<td>${c.failed}<td>${c.pending}`).join('');
-  return page(user, `<h1>${esc(user)}</h1><table cellpadding="4"><tr><th align="left">Channel<th>Saved<th>Failed<th>Pending${rows}</table>`);
-}
-
-async function channelPage(user, slug, s, url) {
+async function userPage(user, s, url) {
   const n = Math.max(1, Number(url.searchParams.get('page')) || 1);
-  const c = await s.publicChannel(slug, n);
-  if (!c) return notFound();
-  const rows = c.rows
-    .map((r) => `<tr><td>${link(r.url, r.title || r.url)}<td>${r.wayback_url ? link(r.wayback_url, r.wayback_at?.slice(0, 10) ?? 'snapshot') : ''}<td>${esc(r.status)}${r.error ? `: ${esc(r.error)}` : ''}`)
+  const ch = url.searchParams.get('channel') ?? '';
+  const v = await s.publicBlocks(ch, n);
+  if (!v) return notFound();
+  const short = (t) => (t.length > 48 ? `${t.slice(0, 47)}…` : t);
+  const options = [['', 'All channels'], ...v.channels.map((c) => [c.slug, c.title])].map(([slug, title]) => `<option value="${esc(slug)}"${slug === ch ? ' selected' : ''}>${esc(title)}`).join('');
+  const last = (r) => (r.status === 'failed' ? esc(short(r.error ?? '')) : r.wayback_url ? link(r.wayback_url, 'Wayback') : '');
+  const rows = v.rows
+    .map((r) => `<tr><td>${r.thumb ? `<img src="${esc(r.thumb)}" width="40" height="40" alt="">` : ''}<td nowrap>${link(`https://www.are.na/block/${r.block_id}`, short(r.title || 'Untitled'))}<td>${esc(r.status)}<td nowrap>${esc((r.wayback_at ?? r.connected_at ?? '').slice(0, 10))}<td nowrap>${last(r)}`)
     .join('');
-  const nav = [n > 1 && `<a href="?page=${n - 1}">Previous</a>`, c.more && `<a href="?page=${n + 1}">Next</a>`].filter(Boolean).join(' ');
+  const q = (p) => `?${new URLSearchParams({ ...(ch && { channel: ch }), page: p })}`;
+  const nav = [n > 1 && `<a href="${q(n - 1)}">Previous</a>`, v.more && `<a href="${q(n + 1)}">Next</a>`].filter(Boolean).join(' ');
   return page(
-    c.title,
-    `<p><a href="/${esc(user)}">${esc(user)}</a><h1>${esc(c.title)}</h1><p>${c.pending} pending.<table cellpadding="4"><tr><th align="left">Page<th align="left">Preserved<th align="left">Status${rows}</table><p>${nav}`,
+    user,
+    `<h1>${esc(user)}</h1><form><select name="channel">${options}</select> <button>Show</button></form><table cellpadding="4">${rows}</table><p>${nav}`,
   );
 }

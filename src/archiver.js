@@ -7,6 +7,11 @@ const DAY = 1440 * MIN;
 const RETRY_AFTER = [60 * MIN, 360 * MIN, DAY];
 const CAP = { fetch: 45, submit: 6, write: 25 };
 
+const RESULT = 'connection_id, channel_id, block_id, title, url, connected_at, status, wayback_url, wayback_at, error, thumb';
+const COUNTS = `(SELECT count(*) FROM results r WHERE r.channel_id = c.id AND r.status != 'failed') saved,
+  (SELECT count(*) FROM results r WHERE r.channel_id = c.id AND r.status = 'failed') failed,
+  (SELECT count(*) FROM jobs j WHERE j.channel_id = c.id) pending`;
+
 class Stop extends Error {}
 
 const now = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z');
@@ -23,13 +28,15 @@ export class Archiver extends DurableObject {
   init() {
     const sql = this.ctx.storage.sql;
     sql.exec('CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT)');
-    sql.exec('CREATE TABLE IF NOT EXISTS channels (id INTEGER PRIMARY KEY, slug TEXT, title TEXT, backfill INTEGER, backfill_page INTEGER DEFAULT 1, watermark TEXT, checked_at TEXT, since TEXT)');
-    try {
-      sql.exec('ALTER TABLE channels ADD COLUMN since TEXT');
-    } catch {}
+    sql.exec('CREATE TABLE IF NOT EXISTS channels (id INTEGER PRIMARY KEY, slug TEXT, title TEXT, backfill INTEGER, backfill_page INTEGER DEFAULT 1, watermark TEXT, checked_at TEXT)');
     sql.exec('CREATE TABLE IF NOT EXISTS jobs (connection_id INTEGER PRIMARY KEY, channel_id INTEGER, block_id INTEGER, title TEXT, url TEXT, created_at TEXT, connected_at TEXT, state TEXT, spn_job TEXT, attempts INTEGER DEFAULT 0, next_at INTEGER DEFAULT 0, status TEXT, wayback_url TEXT, wayback_at TEXT, error TEXT)');
     sql.exec('CREATE TABLE IF NOT EXISTS results (connection_id INTEGER PRIMARY KEY, channel_id INTEGER, block_id INTEGER, title TEXT, url TEXT, connected_at TEXT, status TEXT, wayback_url TEXT, wayback_at TEXT, error TEXT)');
     sql.exec('CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, at TEXT, channel_id INTEGER, connection_id INTEGER, url TEXT, action TEXT, result TEXT)');
+    for (const t of ['jobs', 'results']) {
+      try {
+        sql.exec(`ALTER TABLE ${t} ADD COLUMN thumb TEXT`);
+      } catch {}
+    }
   }
 
   ready() {
@@ -133,20 +140,18 @@ export class Archiver extends DurableObject {
       if (!(e instanceof Stop)) throw e;
       error = 'Could not load your channels from Are.na.';
     }
-    const on = new Map(this.rows('SELECT id, backfill, backfill_page, since FROM channels').map((r) => [r.id, r]));
+    const on = new Map(this.rows(`SELECT id, backfill, ${COUNTS} FROM channels c`).map((r) => [r.id, r]));
     return {
       error,
       ia: !!this.get('ia_keys'),
       paused: this.get('paused'),
       trigger: this.get('trigger') ?? 'any_connection',
       older: this.get('older') ?? 'now',
-      pending: this.rows('SELECT count(*) n FROM jobs')[0].n,
       channels: channels
         .filter((c) => c.visibility !== 'private')
         .map((c) => {
           const r = on.get(c.id);
-          const total = c.counts?.contents ?? 0;
-          return { id: c.id, title: c.title, preserve: !r ? 'off' : r.backfill ? 'all' : 'new', since: r?.since, backfilling: r?.backfill === 1, checked: Math.min((r?.backfill_page - 1) * 100, total), total };
+          return { id: c.id, title: c.title, preserve: !r ? 'off' : r.backfill ? 'all' : 'new', saved: r?.saved, failed: r?.failed, pending: r?.pending };
         }),
     };
   }
@@ -184,7 +189,7 @@ export class Archiver extends DurableObject {
         if (row) this.purge(c.id);
         continue;
       }
-      if (!row) this.rows('INSERT INTO channels (id, slug, title, backfill, watermark, since) VALUES (?, ?, ?, 0, ?, ?)', c.id, c.slug, c.title, now(), now());
+      if (!row) this.rows('INSERT INTO channels (id, slug, title, backfill, watermark) VALUES (?, ?, ?, 0, ?)', c.id, c.slug, c.title, now());
       if (preserve === 'new') this.rows('UPDATE channels SET backfill = 0 WHERE id = ?', c.id);
       else if (!row?.backfill) this.rows('UPDATE channels SET backfill = 1, backfill_page = 1 WHERE id = ?', c.id);
     }
@@ -199,22 +204,19 @@ export class Archiver extends DurableObject {
 
   // RPC: public pages
 
-  publicIndex() {
+  publicBlocks(slug, page) {
     if (!this.ready()) return null;
-    return this.rows(`SELECT c.slug, c.title,
-      (SELECT count(*) FROM results r WHERE r.channel_id = c.id AND r.status = 'saved') saved,
-      (SELECT count(*) FROM results r WHERE r.channel_id = c.id AND r.status = 'failed') failed,
-      (SELECT count(*) FROM jobs j WHERE j.channel_id = c.id) pending
-      FROM channels c ORDER BY c.title`);
-  }
-
-  publicChannel(slug, page) {
-    if (!this.ready()) return null;
-    const c = this.rows('SELECT id, slug, title FROM channels WHERE slug = ?', slug)[0];
-    if (!c) return null;
-    const rows = this.rows('SELECT * FROM results WHERE channel_id = ? ORDER BY connected_at DESC LIMIT 51 OFFSET ?', c.id, (page - 1) * 50);
-    const pending = this.rows('SELECT count(*) n FROM jobs WHERE channel_id = ?', c.id)[0].n;
-    return { title: c.title, rows: rows.slice(0, 50), more: rows.length > 50, pending };
+    const channels = this.rows('SELECT id, slug, title FROM channels ORDER BY title');
+    const id = channels.find((c) => c.slug === slug)?.id ?? null;
+    const rows = this.rows(
+      `SELECT b.*, c.title channel FROM (
+        SELECT connection_id, channel_id, block_id, title, thumb, connected_at, status, wayback_url, wayback_at, error FROM results
+        UNION ALL SELECT connection_id, channel_id, block_id, title, thumb, connected_at, 'pending', NULL, NULL, NULL FROM jobs WHERE state != 'write'
+        UNION ALL SELECT connection_id, channel_id, block_id, title, thumb, connected_at, status, wayback_url, wayback_at, error FROM jobs WHERE state = 'write'
+      ) b JOIN channels c ON c.id = b.channel_id WHERE ? IS NULL OR b.channel_id = ? ORDER BY b.connected_at DESC LIMIT 51 OFFSET ?`,
+      id, id, (page - 1) * 50,
+    );
+    return { channels, rows: rows.slice(0, 50), more: rows.length > 50 };
   }
 
   // The loop
@@ -249,6 +251,7 @@ export class Archiver extends DurableObject {
       if (!(e instanceof Stop)) throw e;
     }
     const due = this.rows("SELECT count(*) n FROM jobs WHERE state != 'queued' OR next_at <= ?", Date.now())[0].n;
+    console.log(JSON.stringify({ ...b, due, arena_until: this.get('arena_until'), ia_until: this.get('ia_until'), paused: this.get('paused') }));
     return due ? MIN : 5 * MIN;
   }
 
@@ -302,9 +305,10 @@ export class Archiver extends DurableObject {
 
   consider(item, channelId) {
     const c = item.connection;
+    const thumb = item.image?.small?.src ?? null;
     const md = c.metadata;
     if (md?.wayback_status) {
-      this.rows('INSERT OR REPLACE INTO results VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', c.id, channelId, item.id, item.title, md.wayback_source ?? item.source?.url, c.connected_at, md.wayback_status, md.wayback_url, md.wayback_at, md.wayback_error);
+      this.rows(`INSERT OR REPLACE INTO results (${RESULT}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, c.id, channelId, item.id, item.title, md.wayback_source ?? item.source?.url, c.connected_at, md.wayback_status, md.wayback_url, md.wayback_at, md.wayback_error, thumb);
       return;
     }
     const url = item.source?.url;
@@ -317,6 +321,7 @@ export class Archiver extends DurableObject {
     if (!/^https?:/i.test(url) || /(^|\.)are\.na$/i.test(host)) return;
     if (this.get('trigger') === 'my_new_blocks' && String(item.user?.id) !== this.get('user_id')) return;
     this.rows("INSERT OR IGNORE INTO jobs (connection_id, channel_id, block_id, title, url, created_at, connected_at, state) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued')", c.id, channelId, item.id, item.title, url, item.created_at, c.connected_at);
+    this.rows('UPDATE jobs SET thumb = ? WHERE connection_id = ?', thumb, c.id);
   }
 
   async capture(b) {
@@ -325,7 +330,10 @@ export class Archiver extends DurableObject {
       if (s.status === 'success') this.settle(j, 'saved', `${WAYBACK}/web/${s.timestamp}/${s.original_url}`, iso(s.timestamp));
       else if (s.status === 'error' || Date.now() - j.next_at > 60 * MIN) this.retry(j, s.message || s.status_ext || 'timed out');
     }
-    for (const j of this.rows("SELECT * FROM jobs WHERE state = 'queued' AND next_at <= ? ORDER BY connected_at LIMIT 10", Date.now())) {
+    const queued = this.rows("SELECT * FROM jobs WHERE state = 'queued' AND next_at <= ? ORDER BY connected_at LIMIT 10", Date.now());
+    if (!queued.length) return;
+    const slots = Math.min(CAP.submit, (await this.wayback(b, `${WAYBACK}/save/status/user`)).available ?? 0);
+    for (const j of queued) {
       if (!(await this.checkChannel(b, j.channel_id))) continue;
       if (this.get('older') === 'original' && Date.parse(j.created_at) < Date.now() - DAY) {
         const hit = await this.closest(b, j);
@@ -334,12 +342,13 @@ export class Archiver extends DurableObject {
           continue;
         }
       }
-      if (b.submit >= CAP.submit) continue;
+      if (b.submit >= slots) continue;
       b.submit++;
       const s = await this.wayback(b, `${WAYBACK}/save`, { method: 'POST', body: new URLSearchParams({ url: j.url, if_not_archived_within: '1d' }) });
       if (s.job_id) {
         this.rows("UPDATE jobs SET state = 'submitted', spn_job = ?, attempts = attempts + 1, next_at = ? WHERE connection_id = ?", s.job_id, Date.now(), j.connection_id);
       } else if (/limit|cannot start/i.test(s.message ?? '')) {
+        console.log('spn limit', s.message);
         this.set('ia_until', Date.now() + 10 * MIN);
         return;
       } else {
@@ -376,7 +385,7 @@ export class Archiver extends DurableObject {
       const metadata = { wayback_status: j.status, wayback_url: j.wayback_url, wayback_at: j.wayback_at, wayback_source: j.url, wayback_error: j.error };
       const { res } = await this.arena(b, `/connections/${j.connection_id}`, { method: 'PUT', body: JSON.stringify({ metadata }) });
       this.log(j, 'write', String(res.status));
-      if (res.ok) this.rows('INSERT OR REPLACE INTO results VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', j.connection_id, j.channel_id, j.block_id, j.title, j.url, j.connected_at, j.status, j.wayback_url, j.wayback_at, j.error);
+      if (res.ok) this.rows(`INSERT OR REPLACE INTO results (${RESULT}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, j.connection_id, j.channel_id, j.block_id, j.title, j.url, j.connected_at, j.status, j.wayback_url, j.wayback_at, j.error, j.thumb);
       if (res.ok || res.status === 403 || res.status === 404) this.rows('DELETE FROM jobs WHERE connection_id = ?', j.connection_id);
     }
   }
