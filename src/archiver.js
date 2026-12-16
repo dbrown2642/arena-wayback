@@ -131,9 +131,7 @@ export class Archiver extends DurableObject {
   // Private channels are kept as id and visibility only.
   async channelList(b) {
     const path = `/users/${this.get('user_id')}/contents?type=Channel&sort=updated_at_desc`;
-    const t0 = Date.now();
     const { data } = await this.arena(b, `${path}&per=25`);
-    const t1 = Date.now();
     if (!data) throw new Stop();
     const latest = this.rows('SELECT max(updated_at) AS t FROM owned')[0].t;
     const store = (c) => {
@@ -154,7 +152,6 @@ export class Archiver extends DurableObject {
       this.rows('DELETE FROM owned');
       all.forEach(store);
     }
-    console.log(JSON.stringify({ channelList: { check_ms: t1 - t0, full: stale || Date.now() - t1 > 50, stale, cached: count(), total: data.meta.total_count, full_ms: Date.now() - t1 } }));
     return this.rows('SELECT * FROM owned ORDER BY updated_at DESC');
   }
   async settingsView(all) {
