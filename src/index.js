@@ -89,9 +89,9 @@ async function settings(me, s, url) {
 <p><b>What these keys allow:</b> they don't just save pages. They can also upload to and edit items in your archive.org account. This site uses them only for Save Page Now. They're stored encrypted, and you can remove them here at any time.`;
   const choice = (name, current, opts) => `<select name="${name}">${opts.map(([value, label]) => `<option value="${value}"${value === current ? ' selected' : ''}>${label}`).join('')}</select>`;
   const option = (c, value, label) => `<option value="${value}"${c.preserve === value ? ' selected' : ''}>${label}`;
-  const status = (c) => (c.preserve === 'off' ? '' : c.backfilling ? `backfilling, ${c.checked} of ${c.total}` : c.preserve === 'all' ? 'everything' : `since ${esc(c.since?.slice(0, 10))}`);
+  const status = (c) => (c.preserve === 'off' ? '' : c.preserve === 'new' ? `since ${esc(c.since?.slice(0, 10))}` : c.backfilling ? `existing: ${c.checked} of ${c.total} checked` : 'existing: done');
   const rows = v.channels
-    .map((c) => `<tr><td>${esc(c.title)}<td><select name="preserve-${c.id}">${option(c, 'off', 'Off')}${option(c, 'new', 'New connections')}${option(c, 'all', 'All connections')}</select><td>${status(c)}`)
+    .map((c) => `<tr><td>${esc(c.title)}<td><select name="preserve-${c.id}">${option(c, 'off', 'Off')}${option(c, 'new', 'New connections')}${option(c, 'all', 'New and existing connections')}</select><td>${status(c)}`)
     .join('');
   const channels = v.ia
     ? `<form method="post"><input type="hidden" name="action" value="save">
