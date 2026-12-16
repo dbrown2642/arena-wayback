@@ -250,6 +250,7 @@ export class Archiver extends DurableObject {
         await this.backfill(b);
         if (ok('ia') && this.get('ia_keys')) await this.capture(b);
         await this.writeBack(b);
+        await this.fillThumbs(b);
       }
     } catch (e) {
       if (!(e instanceof Stop)) throw e;
@@ -309,7 +310,7 @@ export class Archiver extends DurableObject {
 
   consider(item, channelId) {
     const c = item.connection;
-    const thumb = item.image?.small?.src ?? null;
+    const thumb = item.image?.small?.src ?? '';
     const md = c.metadata;
     if (md?.wayback_status) {
       this.rows(`INSERT OR REPLACE INTO results (${RESULT}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, c.id, channelId, item.id, item.title, md.wayback_source ?? item.source?.url, c.connected_at, md.wayback_status, md.wayback_url, md.wayback_at, md.wayback_error, thumb);
@@ -404,6 +405,17 @@ export class Archiver extends DurableObject {
       this.log(j, 'write', String(res.status));
       if (res.ok) this.rows(`INSERT OR REPLACE INTO results (${RESULT}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, j.connection_id, j.channel_id, j.block_id, j.title, j.url, j.connected_at, j.status, j.wayback_url, j.wayback_at, j.error, j.thumb);
       if (res.ok || res.status === 403 || res.status === 404) this.rows('DELETE FROM jobs WHERE connection_id = ?', j.connection_id);
+    }
+  }
+
+  // Rows stored before thumbnails were recorded: look each block up once. '' means it has no image.
+  async fillThumbs(b) {
+    const ids = this.rows('SELECT block_id FROM results WHERE thumb IS NULL UNION SELECT block_id FROM jobs WHERE thumb IS NULL LIMIT 10');
+    for (const { block_id } of ids) {
+      const { res, data } = await this.arena(b, `/blocks/${block_id}`);
+      if (!data && res.status !== 404) return;
+      const thumb = data?.image?.small?.src ?? '';
+      for (const t of ['results', 'jobs']) this.rows(`UPDATE ${t} SET thumb = ? WHERE block_id = ?`, thumb, block_id);
     }
   }
 
