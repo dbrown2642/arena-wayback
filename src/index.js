@@ -81,8 +81,8 @@ async function settings(me, s, url) {
   const keys = v.ia
     ? '<form method="post"><input type="hidden" name="action" value="remove_keys"><p>Connected ✓ <button>Remove keys</button></form>'
     : `<p>Pages are saved to the Internet Archive's Wayback Machine using your own free archive.org account, so captures count against your limits, not anyone else's.
-<ol><li>No account? <a href="https://archive.org/account/signup">Create one at archive.org</a> (free).
-<li>Signed in, open <a href="https://archive.org/account/s3.php">archive.org/account/s3.php</a>.
+<ol><li>No account? <a href="https://archive.org/account/signup" target="_blank">Create one at archive.org</a> (free).
+<li>Signed in, open <a href="https://archive.org/account/s3.php" target="_blank">archive.org/account/s3.php</a>.
 <li>Copy <b>Your S3 access key</b> and <b>Your S3 secret key</b> into the boxes below.</ol>
 <form method="post"><input type="hidden" name="action" value="keys">
 <p><label>Access key <input name="access" required></label> <label>Secret key <input name="secret" type="password" required></label> <button>Save</button></form>
