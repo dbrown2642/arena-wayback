@@ -90,13 +90,15 @@ async function settings(me, s, url) {
   const radio = (name, value, current, label) => `<label><input type="radio" name="${name}" value="${value}"${value === current ? ' checked' : ''}> ${label}</label>`;
   const check = (name, c, on) => `<input type="checkbox" name="${name}" value="${c.id}"${on ? ' checked' : ''}>`;
   const rows = v.channels
-    .map((c) => `<tr><td>${esc(c.title)}<td>${c.private ? 'private, never archived<td>' : `${check('enabled', c, c.enabled)}<td>${check('backfill', c, c.backfill)}`}`)
+    .filter((c) => !c.private)
+    .map((c) => `<tr><td align="center">${check('enabled', c, c.enabled)}<td align="center">${check('backfill', c, c.backfill)}<td>${esc(c.title)}`)
     .join('');
   const channels = v.ia
     ? `<form method="post"><input type="hidden" name="action" value="save">
 <p>Archive: ${radio('trigger', 'any_connection', v.trigger, 'anything connected to these channels')} ${radio('trigger', 'my_new_blocks', v.trigger, 'only blocks I created')}
 <p>For blocks first saved earlier: ${radio('older', 'now', v.older, 'capture the page as it is now')} ${radio('older', 'original', v.older, 'use the snapshot closest to when it was first saved on Are.na (within 30 days)')}
-<table><tr><th>Channel<th>Archive<th>Backfill${rows}</table>
+<p>Private channels aren't listed. They're never archived.
+<table cellpadding="4"><tr><th>Archive<th>Backfill<th align="left">Channel${rows}</table>
 <p><button>Save</button></form>
 <p>${v.pending} pending.`
     : '<p>Available once step 1 is done.';
@@ -130,7 +132,7 @@ async function userPage(user, s) {
   const channels = await s.publicIndex();
   if (!channels) return notFound();
   const rows = channels.map((c) => `<tr><td><a href="/${esc(user)}/${esc(c.slug)}">${esc(c.title)}</a><td>${c.saved}<td>${c.failed}<td>${c.pending}`).join('');
-  return page(user, `<h1>${esc(user)}</h1><table><tr><th>Channel<th>Saved<th>Failed<th>Pending${rows}</table>`);
+  return page(user, `<h1>${esc(user)}</h1><table cellpadding="4"><tr><th align="left">Channel<th>Saved<th>Failed<th>Pending${rows}</table>`);
 }
 
 async function channelPage(user, slug, s, url) {
@@ -143,6 +145,6 @@ async function channelPage(user, slug, s, url) {
   const nav = [n > 1 && `<a href="?page=${n - 1}">Previous</a>`, c.more && `<a href="?page=${n + 1}">Next</a>`].filter(Boolean).join(' ');
   return page(
     c.title,
-    `<p><a href="/${esc(user)}">${esc(user)}</a><h1>${esc(c.title)}</h1><p>${c.pending} pending.<table><tr><th>Page<th>Preserved<th>Status${rows}</table><p>${nav}`,
+    `<p><a href="/${esc(user)}">${esc(user)}</a><h1>${esc(c.title)}</h1><p>${c.pending} pending.<table cellpadding="4"><tr><th align="left">Page<th align="left">Preserved<th align="left">Status${rows}</table><p>${nav}`,
   );
 }
