@@ -12,7 +12,7 @@ const THEMES = { Auto: 'light dark', Light: 'light', Dark: 'dark' };
 const LIVE = `<script>
 const live = document.getElementById('live');
 const at = (ms) => new Date(Date.now() + ms).toLocaleTimeString();
-const show = (wait) => (live.innerText = \`Updated \${at(0)}\${wait ? \`\\nNext update at \${at(wait + 2000)}\` : ''}\`);
+const show = (wait) => (live.textContent = \`Updated \${at(0)}.\${wait ? \` Next update at \${at(wait + 2000)}.\` : ''}\`);
 const apply = async () => {
   if (live.dataset.src) {
     const r = await (await fetch(live.dataset.src)).json();
@@ -150,13 +150,13 @@ async function settings(me, s, url, ctx) {
 <table class="stack"><tr><td>Whose blocks<td>${choice('trigger', v.trigger, [['any_connection', 'Any owner'], ['my_new_blocks', 'Created by me']])}
 <tr><td>Wayback preference<td>${choice('older', v.older, [['now', "Today's version"], ['original', 'Within 30 days of block creation']])}</table>
 <p><button>Save</button>
-${live(v.wait, '/counts')}<div class="wide"><table class="channels cards"><tr><th align="left">Channel<th align="left">Preserve connections<th>Saved<th>Failed<th>Pending${rows}</table></div>${more}
+<div class="wide"><table class="channels cards"><tr><th align="left">Channel<th align="left">Preserve connections<th>Saved<th>Failed<th>Pending${rows}</table></div>${more}
 <p><button>Save</button></form>`
     : '<p>Available once the Wayback Machine is connected.';
   return page(
     ctx,
     'arena-wayback',
-    `${header('Configuration', [['Configuration', '/'], ['Blocks', `/${esc(me)}`]])}
+    `${header('Configuration', [['Configuration', '/'], ['Blocks', `/${esc(me)}`]])}${live(v.wait, '/counts')}
 ${paused}${error ? `<p><strong>${esc(error)}</strong>` : ''}${url.searchParams.has('saved') ? '<p><strong>Saved.</strong>' : ''}
 <p>Saves the source URL of each block in the selected channels to the <a href="https://web.archive.org/">Wayback Machine</a>, then adds these fields to the block's connection in that channel: <code>wayback_url</code>, <code>wayback_at</code>, <code>wayback_status</code>, <code>wayback_source</code>, <code>wayback_error</code>. Connection metadata isn't shown on the Are.na website but is accessible through the API.
 <p>Private channels are not archived or stored. This tool stores your settings, your Are.na token and archive.org keys in encrypted form, and a record of each preserved block. You can delete all of it at any time from the bottom of this page. The source code is on <a href="https://github.com/dbrown2642/arena-wayback" target="_blank">GitHub</a>.
@@ -200,6 +200,6 @@ async function userPage(user, s, url, mine, ctx) {
   return page(
     ctx,
     user,
-    `${header('Blocks', mine ? [['Configuration', '/'], ['Blocks', '']] : [['Blocks', '']])}<form><select name="channel">${options}</select> <button>Show</button></form>${live(v.wait) || '<br>'}<div class="wide"><table class="blocks cards"><tr><th><th align="left">Block<th align="left">Status<th align="left">Added<th align="left">Links${rows}</table></div><p>${nav}`,
+    `${header('Blocks', mine ? [['Configuration', '/'], ['Blocks', '']] : [['Blocks', '']])}${live(v.wait)}<form><select name="channel">${options}</select> <button>Show</button></form><br><div class="wide"><table class="blocks cards"><tr><th><th align="left">Block<th align="left">Status<th align="left">Added<th align="left">Links${rows}</table></div><p>${nav}`,
   );
 }
