@@ -12,6 +12,10 @@ const COUNTS = `(SELECT count(*) FROM results r WHERE r.channel_id = c.id AND r.
   (SELECT count(*) FROM results r WHERE r.channel_id = c.id AND r.status = 'failed') failed,
   (SELECT count(*) FROM jobs j WHERE j.channel_id = c.id) pending`;
 
+// Account-level SPN2 errors: back off instead of counting against the block.
+const ACCOUNT_ERROR = /user-session-limit|max-daily-bandwidth|celery|already reached the limit|cannot start capture|captures per day/i;
+const UA = 'arena-wayback';
+
 class Stop extends Error {}
 
 const now = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z');
@@ -98,7 +102,7 @@ export class Archiver extends DurableObject {
 
   async wayback(b, url, init = {}) {
     const keys = await this.open('ia_keys');
-    const res = await this.call(b, 'ia', url, { ...init, headers: { Accept: 'application/json', Authorization: `LOW ${keys}` } });
+    const res = await this.call(b, 'ia', url, { ...init, headers: { Accept: 'application/json', Authorization: `LOW ${keys}`, 'User-Agent': UA } });
     return res.json().catch(() => ({}));
   }
 
@@ -157,7 +161,7 @@ export class Archiver extends DurableObject {
   }
 
   async saveKeys(access, secret) {
-    const res = await fetch(`${WAYBACK}/save/status/user`, { headers: { Accept: 'application/json', Authorization: `LOW ${access}:${secret}` } }).catch(() => null);
+    const res = await fetch(`${WAYBACK}/save/status/user?_t=${Date.now()}`, { headers: { Accept: 'application/json', Authorization: `LOW ${access}:${secret}`, 'User-Agent': UA } }).catch(() => null);
     const data = await res?.json().catch(() => null);
     if (!res?.ok || typeof data?.available !== 'number') return 'archive.org did not accept those keys.';
     await this.seal('ia_keys', `${access}:${secret}`);
@@ -328,11 +332,14 @@ export class Archiver extends DurableObject {
     for (const j of this.rows("SELECT * FROM jobs WHERE state = 'submitted' LIMIT 10")) {
       const s = await this.wayback(b, `${WAYBACK}/save/status/${j.spn_job}`);
       if (s.status === 'success') this.settle(j, 'saved', `${WAYBACK}/web/${s.timestamp}/${s.original_url}`, iso(s.timestamp));
+      else if (s.status === 'error' && ACCOUNT_ERROR.test(`${s.status_ext} ${s.message}`)) this.backoff(j, s);
       else if (s.status === 'error' || Date.now() - j.next_at > 60 * MIN) this.retry(j, s.message || s.status_ext || 'timed out');
     }
     const queued = this.rows("SELECT * FROM jobs WHERE state = 'queued' AND next_at <= ? ORDER BY connected_at LIMIT 10", Date.now());
-    if (!queued.length) return;
-    const slots = Math.min(CAP.submit, (await this.wayback(b, `${WAYBACK}/save/status/user`)).available ?? 0);
+    if (!queued.length || (Number(this.get('ia_until')) || 0) > Date.now()) return;
+    // Sliding one-minute window across runs, and only as many as archive.org says are free.
+    const recent = JSON.parse(this.get('spn_times') ?? '[]').filter((t) => t > Date.now() - MIN);
+    const slots = Math.min(CAP.submit - recent.length, (await this.wayback(b, `${WAYBACK}/save/status/user?_t=${Date.now()}`)).available ?? 0);
     for (const j of queued) {
       if (!(await this.checkChannel(b, j.channel_id))) continue;
       if (this.get('older') === 'original' && Date.parse(j.created_at) < Date.now() - DAY) {
@@ -344,12 +351,13 @@ export class Archiver extends DurableObject {
       }
       if (b.submit >= slots) continue;
       b.submit++;
+      recent.push(Date.now());
+      this.set('spn_times', JSON.stringify(recent));
       const s = await this.wayback(b, `${WAYBACK}/save`, { method: 'POST', body: new URLSearchParams({ url: j.url, if_not_archived_within: '1d' }) });
       if (s.job_id) {
         this.rows("UPDATE jobs SET state = 'submitted', spn_job = ?, attempts = attempts + 1, next_at = ? WHERE connection_id = ?", s.job_id, Date.now(), j.connection_id);
-      } else if (/limit|cannot start/i.test(s.message ?? '')) {
-        console.log('spn limit', s.message);
-        this.set('ia_until', Date.now() + 10 * MIN);
+      } else if (ACCOUNT_ERROR.test(`${s.status_ext} ${s.message}`)) {
+        this.backoff(j, s);
         return;
       } else {
         this.rows('UPDATE jobs SET attempts = attempts + 1 WHERE connection_id = ?', j.connection_id);
@@ -361,10 +369,19 @@ export class Archiver extends DurableObject {
   // Snapshot closest to when the block was first saved, if within 30 days of it.
   async closest(b, j) {
     const ts = j.created_at.replace(/\D/g, '').slice(0, 14);
-    const res = await this.call(b, 'ia', `https://archive.org/wayback/available?url=${encodeURIComponent(j.url)}&timestamp=${ts}`);
+    const res = await this.call(b, 'ia', `https://archive.org/wayback/available?url=${encodeURIComponent(j.url)}&timestamp=${ts}`, { headers: { 'User-Agent': UA } });
     const c = (await res.json().catch(() => null))?.archived_snapshots?.closest;
     if (!c?.available || c.status !== '200' || Math.abs(Date.parse(iso(c.timestamp)) - Date.parse(j.created_at)) > 30 * DAY) return null;
     return { url: c.url.replace(/^http:/, 'https:'), at: iso(c.timestamp) };
+  }
+
+  // Requeue without using up an attempt; wait until tomorrow (UTC) for daily limits, else 10 minutes.
+  backoff(j, s) {
+    console.log('spn backoff', s.status_ext, s.message);
+    const daily = /daily|per day/i.test(`${s.status_ext} ${s.message}`);
+    this.set('ia_until', daily ? new Date().setUTCHours(24, 0, 0, 0) : Date.now() + 10 * MIN);
+    this.rows("UPDATE jobs SET attempts = attempts - (state = 'submitted'), state = 'queued', next_at = 0 WHERE connection_id = ?", j.connection_id);
+    this.log(j, 'backoff', s.status_ext || s.message);
   }
 
   retry(j, error) {
