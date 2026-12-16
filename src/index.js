@@ -21,7 +21,7 @@ const ABOUT = `<p>Saves the source URL of each block in the selected channels to
 const LIVE = `<script>
 const live = document.getElementById('live');
 const at = (ms) => new Date(Date.now() + ms).toLocaleTimeString();
-const quota = ({ used, limit, resume } = live.dataset) => (used ? \` Existing blocks today: \${used}/\${limit}.\${+resume ? \` Continues at \${new Date(+resume).toLocaleTimeString()}.\` : ''}\` : '');
+const quota = ({ used, limit, resume } = live.dataset) => (used ? \` Daily limit for existing blocks: \${used} of \${limit} used.\${+resume ? \` Continues at \${new Date(+resume).toLocaleTimeString()}.\` : ''}\` : '');
 const show = (wait) => (live.textContent = \`Updated \${at(0)}.\${wait ? \` Next update at \${at(wait + 2000)}.\` : ''}\${quota()}\`);
 const apply = async () => {
   if (live.dataset.src) {
