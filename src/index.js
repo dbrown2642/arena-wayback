@@ -81,7 +81,8 @@ async function callback(req, url, env, stub, ctx) {
   if (!token) return failed;
   const user = await fetch('https://api.are.na/v3/me', { headers: { Authorization: `Bearer ${token}` } }).then((r) => (r.ok ? r.json() : null));
   if (!user) return failed;
-  if (!env.ALLOWED_USER_IDS.split(',').map((s) => s.trim()).includes(String(user.id))) {
+  // Unset means anyone can sign in.
+  if (env.ALLOWED_USER_IDS && !env.ALLOWED_USER_IDS.split(',').map((s) => s.trim()).includes(String(user.id))) {
     return page(ctx, 'Not open yet', '<p>arena-wayback is not open to new users yet.', 403);
   }
   await stub(user.slug).login({ id: user.id }, token);
