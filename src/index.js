@@ -10,7 +10,7 @@ const THEMES = { Auto: 'light dark', Light: 'light', Dark: 'dark' };
 
 function page(ctx, title, body, status = 200) {
   const footer = `<p><br><form action="/theme" onchange="this.submit()"><small>Theme: ${Object.keys(THEMES).map((t) => `<label><input type="radio" name="theme" value="${t}"${t === ctx.theme ? ' checked' : ''}> ${t}</label>`).join(' ')}<input type="hidden" name="to" value="${esc(ctx.to)}"></small></form>`;
-  const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="${THEMES[ctx.theme]}"><title>${esc(title)}</title><style>td table { border-spacing: 0 } td td, td th { padding: .25em 1em .25em 0 } select, button, input { font-family: inherit } .saved { color: light-dark(#1a7f37, #3fb950) } .failed { color: light-dark(#cf222e, #f85149) } .pending { color: light-dark(#9a6700, #d29922) }</style><table width="100%"><tr><td><td width="800"><font face="system-ui, sans-serif">${body}${footer}</font><td></table>`;
+  const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="${THEMES[ctx.theme]}"><title>${esc(title)}</title><style>td table { border-spacing: 0 } td td, td th { padding: .25em 1em .25em 0 } select, button, input { font-family: inherit } .saved { color: light-dark(#1a7f37, #3fb950) } .failed { color: light-dark(#cf222e, #f85149) } .pending { color: light-dark(#9a6700, #d29922) } .thumb { display: block; width: 28px; height: 28px; object-fit: cover; box-sizing: border-box } div.thumb { border: 1px solid GrayText }</style><table width="100%"><tr><td><td width="800"><font face="system-ui, sans-serif">${body}${footer}</font><td></table>`;
   return new Response(html, { status, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
 }
 
@@ -154,7 +154,7 @@ async function userPage(user, s, url, mine, ctx) {
   const options = [['', 'All channels'], ...v.channels.map((c) => [c.slug, c.title])].map(([slug, title]) => `<option value="${esc(slug)}"${slug === ch ? ' selected' : ''}>${esc(title)}`).join('');
   const last = (r) => (r.status === 'failed' ? esc(short(r.error ?? '')) : r.wayback_url ? link(r.wayback_url, r.wayback_at?.slice(0, 10) ?? 'Wayback') : '');
   const rows = v.rows
-    .map((r) => `<tr><td height="32">${r.thumb ? `<img src="${esc(r.thumb)}" width="32" height="24" align="left" alt="">` : ''}<td nowrap>${esc(short(r.title || 'Untitled'))}<td class="${esc(r.status)}">${esc(r.status)}<td nowrap>${esc(r.connected_at?.slice(0, 10))}<td nowrap>${last(r)}<td nowrap>${link(r.url, 'Original')} ${link(`https://www.are.na/block/${r.block_id}`, 'Are.na')}`)
+    .map((r) => `<tr><td>${r.thumb ? `<img class="thumb" src="${esc(r.thumb)}" alt="">` : '<div class="thumb"></div>'}<td nowrap>${esc(short(r.title || 'Untitled'))}<td class="${esc(r.status)}">${esc(r.status)}<td nowrap>${esc(r.connected_at?.slice(0, 10))}<td nowrap>${last(r)}<td nowrap>${link(r.url, 'Original')} ${link(`https://www.are.na/block/${r.block_id}`, 'Are.na')}`)
     .join('');
   const q = (p) => `?${new URLSearchParams({ ...(ch && { channel: ch }), page: p })}`;
   const nav = [n > 1 && `<a href="${q(n - 1)}">Previous</a>`, v.more && `<a href="${q(n + 1)}">Next</a>`].filter(Boolean).join(' ');
