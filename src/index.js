@@ -10,7 +10,7 @@ const THEMES = { Auto: 'light dark', Light: 'light', Dark: 'dark' };
 
 function page(ctx, title, body, status = 200) {
   const footer = `<p><br><form action="/theme" onchange="this.submit()"><small>Theme: ${Object.keys(THEMES).map((t) => `<label><input type="radio" name="theme" value="${t}"${t === ctx.theme ? ' checked' : ''}> ${t}</label>`).join(' ')}<input type="hidden" name="to" value="${esc(ctx.to)}"></small></form>`;
-  const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="${THEMES[ctx.theme]}"><title>${esc(title)}</title><style>td table { border-spacing: 0 } td td, td th { padding: .25em 1em .25em 0 } select, button, input { font: inherit } .saved { color: light-dark(#1a7f37, #3fb950) } .failed { color: light-dark(#cf222e, #f85149) } .pending { color: light-dark(#9a6700, #d29922) }</style><table width="100%"><tr><td><td width="800"><font face="system-ui, sans-serif">${body}${footer}</font><td></table>`;
+  const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="${THEMES[ctx.theme]}"><title>${esc(title)}</title><style>td table { border-spacing: 0 } td td, td th { padding: .25em 1em .25em 0 } select, button, input { font-family: inherit } .saved { color: light-dark(#1a7f37, #3fb950) } .failed { color: light-dark(#cf222e, #f85149) } .pending { color: light-dark(#9a6700, #d29922) }</style><table width="100%"><tr><td><td width="800"><font face="system-ui, sans-serif">${body}${footer}</font><td></table>`;
   return new Response(html, { status, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
 }
 
@@ -120,8 +120,8 @@ async function settings(me, s, url, ctx) {
     'arena-wayback',
     `${header('Configuration', [['Configuration', '/'], ['Blocks', `/${esc(me)}`]])}
 ${paused}${error ? `<p><strong>${esc(error)}</strong>` : ''}${url.searchParams.has('saved') ? '<p><strong>Saved.</strong>' : ''}
-<h3>Wayback Machine</h3>${keys}
 <h3>Settings</h3>${channels}
+<h3>Wayback Machine</h3>${keys}
 <h3>Account</h3>
 <form method="post" action="/logout"><button>Sign out</button></form>
 <form method="post"><input type="hidden" name="action" value="delete"><p><button>Delete my data</button> Removes everything stored here. Metadata already written to your Are.na connections stays.</form>`,
