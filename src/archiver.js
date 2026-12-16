@@ -235,9 +235,11 @@ export class Archiver extends DurableObject {
     );
     return { channels, rows: rows.slice(0, 50), more: rows.length > 50, wait: await this.wait() };
   }
-  // Milliseconds until the next run while any channel is preserving, else 0.
+  // Milliseconds until the page should check again: soon during a run, else at the
+  // next run; 0 when no channel is preserving.
   async wait() {
     if (!this.rows('SELECT count(*) n FROM channels')[0].n) return 0;
+    if (this.running) return 3000;
     const at = (await this.ctx.storage.getAlarm()) ?? Date.now() + MIN;
     return Math.max(at - Date.now(), 1000);
   }
@@ -251,9 +253,11 @@ export class Archiver extends DurableObject {
   async alarm() {
     if (!this.ready()) return;
     let next = 5 * MIN;
+    this.running = true;
     try {
       next = await this.run();
     } finally {
+      this.running = false;
       await this.ctx.storage.setAlarm(Date.now() + next);
     }
   }
