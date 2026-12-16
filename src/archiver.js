@@ -125,14 +125,14 @@ export class Archiver extends DurableObject {
     await this.wake();
   }
 
-  // Owned channels, cached. Each call fetches the 100 most recently updated and
+  // Owned channels, cached. Each call fetches the 25 most recently updated and
   // merges them; a full refresh runs when the cache is empty, when every one of
-  // those 100 changed since the last call, or when the counts disagree (a deletion).
+  // those 25 changed since the last call, or when the counts disagree (a deletion).
   // Private channels are kept as id and visibility only.
   async channelList(b) {
-    const path = `/users/${this.get('user_id')}/contents?type=Channel&per=100&sort=updated_at_desc`;
+    const path = `/users/${this.get('user_id')}/contents?type=Channel&sort=updated_at_desc`;
     const t0 = Date.now();
-    const { data } = await this.arena(b, path);
+    const { data } = await this.arena(b, `${path}&per=25`);
     const t1 = Date.now();
     if (!data) throw new Stop();
     const latest = this.rows('SELECT max(updated_at) AS t FROM owned')[0].t;
@@ -146,7 +146,7 @@ export class Archiver extends DurableObject {
     if (stale || count() !== data.meta.total_count) {
       const all = [];
       for (let page = 1; page <= 10; page++) {
-        const { data: d } = await this.arena(b, `${path}&page=${page}`);
+        const { data: d } = await this.arena(b, `${path}&per=100&page=${page}`);
         if (!d) throw new Stop();
         all.push(...d.data);
         if (!d.meta.has_more_pages) break;
