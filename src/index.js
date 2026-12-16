@@ -10,7 +10,7 @@ const THEMES = { Auto: 'light dark', Light: 'light', Dark: 'dark' };
 
 function page(ctx, title, body, status = 200) {
   const footer = `<p><br><form action="/theme" onchange="this.submit()"><small>Theme: ${Object.keys(THEMES).map((t) => `<label><input type="radio" name="theme" value="${t}"${t === ctx.theme ? ' checked' : ''}> ${t}</label>`).join(' ')}<input type="hidden" name="to" value="${esc(ctx.to)}"></small></form>${ctx.me ? '<p><small><a href="/logout">Sign out</a></small>' : ''}`;
-  const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="${THEMES[ctx.theme]}"><title>${esc(title)}</title><style>td table { border-spacing: 0 } td td, td th { padding: .25em 1em .25em 0 } select, button, input { font-family: inherit } .saved { color: light-dark(#1a7f37, #3fb950) } .failed { color: light-dark(#cf222e, #f85149) } .pending { color: light-dark(#9a6700, #d29922) } .thumb { display: block; width: 28px; height: 28px; object-fit: cover; box-sizing: border-box } div.thumb { border: 1px solid GrayText }</style><table width="100%"><tr><td><td width="800"><font face="system-ui, sans-serif">${body}${footer}</font><td></table>`;
+  const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="${THEMES[ctx.theme]}"><title>${esc(title)}</title><style>body { max-width: 800px; margin: 1em auto; padding: 0 8px; font-family: system-ui, sans-serif } table { border-spacing: 0 } td, th { padding: .25em 1em .25em 0 } .wide { overflow-x: auto } select, button, input { font-family: inherit } .saved { color: light-dark(#1a7f37, #3fb950) } .failed { color: light-dark(#cf222e, #f85149) } .pending { color: light-dark(#9a6700, #d29922) } .thumb { display: block; width: 28px; height: 28px; object-fit: cover; box-sizing: border-box } div.thumb { border: 1px solid GrayText }</style>${body}${footer}`;
   return new Response(html, { status, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
 }
 
@@ -113,7 +113,7 @@ async function settings(me, s, url, ctx) {
 <table><tr><td>Whose blocks<td>${choice('trigger', v.trigger, [['any_connection', 'Any owner'], ['my_new_blocks', 'Created by me']])}
 <tr><td>Wayback preference<td>${choice('older', v.older, [['now', "Today's version"], ['original', 'Within 30 days of block creation']])}</table>
 <p><button>Save</button>
-<table><tr><th align="left">Channel<th align="left">Preserve<th>Saved<th>Failed<th>Pending${rows}</table>
+<div class="wide"><table><tr><th align="left">Channel<th align="left">Preserve<th>Saved<th>Failed<th>Pending${rows}</table></div>
 <p><button>Save</button></form>`
     : '<p>Available once the Wayback Machine is connected.';
   return page(
@@ -164,6 +164,6 @@ async function userPage(user, s, url, mine, ctx) {
   return page(
     ctx,
     user,
-    `${header('Blocks', mine ? [['Configuration', '/'], ['Blocks', '']] : [['Blocks', '']])}<form><select name="channel">${options}</select> <button>Show</button></form><br><table><tr><th><th align="left">Block<th align="left">Status<th align="left">Added<th align="left">Wayback<th align="left">Links${rows}</table><p>${nav}`,
+    `${header('Blocks', mine ? [['Configuration', '/'], ['Blocks', '']] : [['Blocks', '']])}<form><select name="channel">${options}</select> <button>Show</button></form><br><div class="wide"><table><tr><th><th align="left">Block<th align="left">Status<th align="left">Added<th align="left">Wayback<th align="left">Links${rows}</table></div><p>${nav}`,
   );
 }
