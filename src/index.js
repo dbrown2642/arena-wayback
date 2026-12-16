@@ -119,7 +119,7 @@ async function settings(me, s, url, ctx) {
   return page(
     ctx,
     'arena-wayback',
-    `${header('Configuration', [['Configuration', '/'], ['Blocks', `/${esc(me)}`]]])}
+    `${header('Configuration', [['Configuration', '/'], ['Blocks', `/${esc(me)}`]])}
 ${paused}${error ? `<p><strong>${esc(error)}</strong>` : ''}${url.searchParams.has('saved') ? '<p><strong>Saved.</strong>' : ''}
 <p>Saves the source URL of each block in the selected channels to the <a href="https://web.archive.org/">Wayback Machine</a>, then adds these fields to the block's connection in that channel: <code>wayback_url</code>, <code>wayback_at</code>, <code>wayback_status</code>, <code>wayback_source</code>, <code>wayback_error</code>. Connection metadata isn't shown on the Are.na website but is accessible through the API.
 <p>Private channels are not archived or stored. This tool stores your settings, your Are.na token and archive.org keys in encrypted form, and a record of each preserved block. You can delete all of it at any time from the bottom of this page.
@@ -164,6 +164,6 @@ async function userPage(user, s, url, mine, ctx) {
   return page(
     ctx,
     user,
-    `${header('Blocks', mine ? [['Configuration', '/'], ['Blocks', ''], ['Sign out', '/logout']] : [['Blocks', '']])}<form><select name="channel">${options}</select> <button>Show</button></form><br><table><tr><th><th align="left">Block<th align="left">Status<th align="left">Added<th align="left">Wayback<th align="left">Links${rows}</table><p>${nav}`,
+    `${header('Blocks', mine ? [['Configuration', '/'], ['Blocks', '']] : [['Blocks', '']])}<form><select name="channel">${options}</select> <button>Show</button></form><br><table><tr><th><th align="left">Block<th align="left">Status<th align="left">Added<th align="left">Wayback<th align="left">Links${rows}</table><p>${nav}`,
   );
 }
