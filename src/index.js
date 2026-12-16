@@ -199,7 +199,7 @@ async function userPage(user, s, url, mine, ctx) {
   const short = (t) => (t.length > 38 ? `${t.slice(0, 37)}…` : t);
   const options = [['', 'All channels'], ...v.channels.map((c) => [c.slug, c.title])].map(([slug, title]) => `<option value="${esc(slug)}"${slug === ch ? ' selected' : ''}>${esc(title)}`).join('');
   const rows = v.rows
-    .map((r) => `<tr><td>${r.thumb ? `<img class="thumb" src="${esc(r.thumb)}" alt="" loading="lazy">` : '<div class="thumb"></div>'}<td nowrap>${esc(short(r.title || 'Untitled'))}<td class="${esc(r.status)}">${r.status === 'failed' ? `<abbr title="${esc(r.error ?? '')}">failed</abbr>` : esc(r.status)}<td nowrap data-label="Added">${esc(r.connected_at?.slice(0, 10))}${r.status === 'failed' ? `<td class="reason">${esc(r.error ?? '')}` : ''}<td>${[r.wayback_url && r.status !== 'failed' ? link(r.wayback_url, 'Wayback') : '', link(r.url, 'Original'), link(`https://www.are.na/block/${r.block_id}`, 'Are.na')].filter(Boolean).join(' ')}`)
+    .map((r) => `<tr><td>${r.thumb ? `<img class="thumb" src="${esc(r.thumb)}" alt="" loading="lazy">` : '<div class="thumb"></div>'}<td nowrap>${esc(short(r.title || 'Untitled'))}<td class="${esc(r.status)}">${r.status === 'failed' ? `<abbr title="${esc(r.error ?? '')}">failed</abbr>` : esc(r.status)}<td nowrap data-label="Connected">${esc(r.connected_at?.slice(0, 10))}<td nowrap data-label="Snapshot">${r.status === 'saved' ? esc(r.wayback_at?.slice(0, 10) ?? '') : ''}${r.status === 'failed' ? `<td class="reason">${esc(r.error ?? '')}` : ''}<td>${[r.wayback_url && r.status !== 'failed' ? link(r.wayback_url, 'Wayback') : '', link(r.url, 'Original'), link(`https://www.are.na/block/${r.block_id}`, 'Are.na')].filter(Boolean).join(' ')}`)
     .join('');
   const q = (p) => `?${new URLSearchParams({ ...(ch && { channel: ch }), page: p })}`;
   const first = (n - 1) * 50 + 1;
@@ -208,6 +208,6 @@ async function userPage(user, s, url, mine, ctx) {
   return page(
     ctx,
     user,
-    `${header('Blocks', mine ? [['Configuration', '/'], ['Blocks', '']] : [['Blocks', '']])}${live(v.wait)}<form><select name="channel">${options}</select> <button>Show</button></form><br><div class="wide"><table class="blocks cards"><tr><th><th align="left">Block<th align="left">Status<th align="left">Added<th align="left">Links${rows}</table><p>${nav}</div>`,
+    `${header('Blocks', mine ? [['Configuration', '/'], ['Blocks', '']] : [['Blocks', '']])}${live(v.wait)}<form><select name="channel">${options}</select> <button>Show</button></form><br><div class="wide"><table class="blocks cards"><tr><th><th align="left">Block<th align="left">Status<th align="left">Connected<th align="left">Snapshot<th align="left">Links${rows}</table><p>${nav}</div>`,
   );
 }
