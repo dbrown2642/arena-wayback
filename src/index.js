@@ -87,25 +87,24 @@ async function settings(me, s, url) {
 <form method="post"><input type="hidden" name="action" value="keys">
 <p><label>Access key <input name="access" required></label> <label>Secret key <input name="secret" type="password" required></label> <button>Save</button></form>
 <p><b>What these keys allow:</b> they don't just save pages. They can also upload to and edit items in your archive.org account. This site uses them only for Save Page Now. They're stored encrypted, and you can remove them here at any time.`;
-  const radio = (name, value, current, label) => `<label><input type="radio" name="${name}" value="${value}"${value === current ? ' checked' : ''}> ${label}</label>`;
-  const check = (name, c, on) => `<input type="checkbox" name="${name}" value="${c.id}"${on ? ' checked' : ''}>`;
+  const choice = (name, current, opts) => `<select name="${name}">${opts.map(([value, label]) => `<option value="${value}"${value === current ? ' selected' : ''}>${label}`).join('')}</select>`;
+  const option = (c, value, label) => `<option value="${value}"${c.preserve === value ? ' selected' : ''}>${label}`;
+  const status = (c) => (c.preserve === 'off' ? '' : c.backfilling ? `backfilling, ${c.checked} of ${c.total}` : c.preserve === 'all' ? 'everything' : `since ${esc(c.since?.slice(0, 10))}`);
   const rows = v.channels
-    .filter((c) => !c.private)
-    .map((c) => `<tr><td align="center">${check('enabled', c, c.enabled)}<td align="center">${check('backfill', c, c.backfill)}<td>${esc(c.title)}`)
+    .map((c) => `<tr><td>${esc(c.title)}<td><select name="preserve-${c.id}">${option(c, 'off', 'Off')}${option(c, 'new', 'New connections')}${option(c, 'all', 'All connections')}</select><td>${status(c)}`)
     .join('');
   const channels = v.ia
     ? `<form method="post"><input type="hidden" name="action" value="save">
-<p>Archive: ${radio('trigger', 'any_connection', v.trigger, 'anything connected to these channels')} ${radio('trigger', 'my_new_blocks', v.trigger, 'only blocks I created')}
-<p>For blocks first saved earlier: ${radio('older', 'now', v.older, 'capture the page as it is now')} ${radio('older', 'original', v.older, 'use the snapshot closest to when it was first saved on Are.na (within 30 days)')}
-<p>Private channels aren't listed. They're never archived.
-<table cellpadding="4"><tr><th>Archive<th>Backfill<th align="left">Channel${rows}</table>
+<table cellpadding="4"><tr><td>Blocks<td>${choice('trigger', v.trigger, [['any_connection', 'Any block'], ['my_new_blocks', 'Only blocks I created']])}
+<tr><td>Older blocks<td>${choice('older', v.older, [['now', 'Capture now'], ['original', 'Snapshot from when first saved']])}</table>
+<table cellpadding="4"><tr><th align="left">Channel<th align="left">Preserve<th align="left">Status${rows}</table>
 <p><button>Save</button></form>
 <p>${v.pending} pending.`
     : '<p>Available once step 1 is done.';
   return page(
     'arena-wayback',
     `<h1>arena-wayback</h1><p><a href="/${esc(me)}">Your preserved pages</a>
-${paused}${error ? `<p><strong>${esc(error)}</strong>` : ''}
+${paused}${error ? `<p><strong>${esc(error)}</strong>` : ''}${url.searchParams.has('saved') ? '<p><strong>Saved.</strong>' : ''}
 <h2>1. Connect the Wayback Machine</h2>${keys}
 <h2>2. Choose channels</h2>${channels}
 <h2>Account</h2>
@@ -120,12 +119,15 @@ async function saveSettings(req, s) {
   let error = null;
   if (action === 'keys') error = await s.saveKeys(String(f.get('access')).trim(), String(f.get('secret')).trim());
   if (action === 'remove_keys') await s.removeKeys();
-  if (action === 'save') error = await s.saveSettings({ trigger: f.get('trigger'), older: f.get('older'), enabled: f.getAll('enabled'), backfill: f.getAll('backfill') });
+  if (action === 'save') {
+    const preserve = Object.fromEntries([...f].filter(([k]) => k.startsWith('preserve-')).map(([k, v]) => [k.slice(9), v]));
+    error = await s.saveSettings({ trigger: f.get('trigger'), older: f.get('older'), preserve });
+  }
   if (action === 'delete') {
     await s.deleteEverything();
     return redirect('/', [setCookie('s', '', 0)]);
   }
-  return redirect(error ? `/?error=${encodeURIComponent(error)}` : '/');
+  return redirect(error ? `/?error=${encodeURIComponent(error)}` : action === 'save' ? '/?saved' : '/');
 }
 
 async function userPage(user, s) {

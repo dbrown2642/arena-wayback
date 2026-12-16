@@ -15,10 +15,18 @@ const b64 = (bytes) => btoa(String.fromCharCode(...bytes));
 const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
 export class Archiver extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    if (this.ready()) this.init();
+  }
+
   init() {
     const sql = this.ctx.storage.sql;
     sql.exec('CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT)');
-    sql.exec('CREATE TABLE IF NOT EXISTS channels (id INTEGER PRIMARY KEY, slug TEXT, title TEXT, backfill INTEGER, backfill_page INTEGER DEFAULT 1, watermark TEXT, checked_at TEXT)');
+    sql.exec('CREATE TABLE IF NOT EXISTS channels (id INTEGER PRIMARY KEY, slug TEXT, title TEXT, backfill INTEGER, backfill_page INTEGER DEFAULT 1, watermark TEXT, checked_at TEXT, since TEXT)');
+    try {
+      sql.exec('ALTER TABLE channels ADD COLUMN since TEXT');
+    } catch {}
     sql.exec('CREATE TABLE IF NOT EXISTS jobs (connection_id INTEGER PRIMARY KEY, channel_id INTEGER, block_id INTEGER, title TEXT, url TEXT, created_at TEXT, connected_at TEXT, state TEXT, spn_job TEXT, attempts INTEGER DEFAULT 0, next_at INTEGER DEFAULT 0, status TEXT, wayback_url TEXT, wayback_at TEXT, error TEXT)');
     sql.exec('CREATE TABLE IF NOT EXISTS results (connection_id INTEGER PRIMARY KEY, channel_id INTEGER, block_id INTEGER, title TEXT, url TEXT, connected_at TEXT, status TEXT, wayback_url TEXT, wayback_at TEXT, error TEXT)');
     sql.exec('CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, at TEXT, channel_id INTEGER, connection_id INTEGER, url TEXT, action TEXT, result TEXT)');
@@ -108,7 +116,7 @@ export class Archiver extends DurableObject {
   async listChannels(b) {
     const out = [];
     for (let page = 1; page <= 10; page++) {
-      const { data } = await this.arena(b, `/users/${this.get('user_id')}/contents?type=Channel&per=100&page=${page}`);
+      const { data } = await this.arena(b, `/users/${this.get('user_id')}/contents?type=Channel&sort=updated_at_desc&per=100&page=${page}`);
       if (!data) throw new Stop();
       out.push(...data.data);
       if (!data.meta.has_more_pages) break;
@@ -125,7 +133,7 @@ export class Archiver extends DurableObject {
       if (!(e instanceof Stop)) throw e;
       error = 'Could not load your channels from Are.na.';
     }
-    const on = new Map(this.rows('SELECT id, backfill FROM channels').map((r) => [r.id, r.backfill]));
+    const on = new Map(this.rows('SELECT id, backfill, backfill_page, since FROM channels').map((r) => [r.id, r]));
     return {
       error,
       ia: !!this.get('ia_keys'),
@@ -133,7 +141,13 @@ export class Archiver extends DurableObject {
       trigger: this.get('trigger') ?? 'any_connection',
       older: this.get('older') ?? 'now',
       pending: this.rows('SELECT count(*) n FROM jobs')[0].n,
-      channels: channels.map((c) => ({ id: c.id, title: c.title, private: c.visibility === 'private', enabled: on.has(c.id), backfill: on.get(c.id) > 0 })),
+      channels: channels
+        .filter((c) => c.visibility !== 'private')
+        .map((c) => {
+          const r = on.get(c.id);
+          const total = c.counts?.contents ?? 0;
+          return { id: c.id, title: c.title, preserve: !r ? 'off' : r.backfill ? 'all' : 'new', since: r?.since, backfilling: r?.backfill === 1, checked: Math.min((r?.backfill_page - 1) * 100, total), total };
+        }),
     };
   }
 
@@ -161,18 +175,17 @@ export class Archiver extends DurableObject {
       if (!(e instanceof Stop)) throw e;
       return 'Could not load your channels from Are.na.';
     }
-    const on = new Set(s.enabled.map(Number));
-    const fill = new Set(s.backfill.map(Number));
     const ids = new Set(live.map((c) => c.id));
     for (const r of this.rows('SELECT id FROM channels')) if (!ids.has(r.id)) this.purge(r.id);
     for (const c of live) {
       const row = this.rows('SELECT backfill FROM channels WHERE id = ?', c.id)[0];
-      if (!on.has(c.id) || c.visibility === 'private') {
+      const preserve = c.visibility === 'private' ? 'off' : s.preserve[c.id];
+      if (preserve !== 'new' && preserve !== 'all') {
         if (row) this.purge(c.id);
         continue;
       }
-      if (!row) this.rows('INSERT INTO channels (id, slug, title, backfill, watermark) VALUES (?, ?, ?, 0, ?)', c.id, c.slug, c.title, now());
-      if (!fill.has(c.id)) this.rows('UPDATE channels SET backfill = 0 WHERE id = ?', c.id);
+      if (!row) this.rows('INSERT INTO channels (id, slug, title, backfill, watermark, since) VALUES (?, ?, ?, 0, ?, ?)', c.id, c.slug, c.title, now(), now());
+      if (preserve === 'new') this.rows('UPDATE channels SET backfill = 0 WHERE id = ?', c.id);
       else if (!row?.backfill) this.rows('UPDATE channels SET backfill = 1, backfill_page = 1 WHERE id = ?', c.id);
     }
     await this.wake();
