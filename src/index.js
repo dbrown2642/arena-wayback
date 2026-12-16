@@ -10,7 +10,7 @@ const THEMES = { Auto: 'light dark', Light: 'light', Dark: 'dark' };
 
 function page(ctx, title, body, status = 200) {
   const footer = `<p><br><form action="/theme" onchange="this.submit()"><small>Theme: ${Object.keys(THEMES).map((t) => `<label><input type="radio" name="theme" value="${t}"${t === ctx.theme ? ' checked' : ''}> ${t}</label>`).join(' ')}<input type="hidden" name="to" value="${esc(ctx.to)}"></small></form>`;
-  const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="${THEMES[ctx.theme]}"><title>${esc(title)}</title><style>td table { border-spacing: 0 } td td, td th { padding: .25em 1em .25em 0 }</style><table width="100%"><tr><td><td width="800"><font face="system-ui, sans-serif">${body}${footer}</font><td></table>`;
+  const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="${THEMES[ctx.theme]}"><title>${esc(title)}</title><style>td table { border-spacing: 0 } td td, td th { padding: .25em 1em .25em 0 } select, button, input { font: inherit } .saved { color: light-dark(#1a7f37, #3fb950) } .failed { color: light-dark(#cf222e, #f85149) } .pending { color: light-dark(#9a6700, #d29922) }</style><table width="100%"><tr><td><td width="800"><font face="system-ui, sans-serif">${body}${footer}</font><td></table>`;
   return new Response(html, { status, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
 }
 
@@ -105,7 +105,7 @@ async function settings(me, s, url, ctx) {
   const option = (c, value, label) => `<option value="${value}"${c.preserve === value ? ' selected' : ''}>${label}`;
   const n = (c, k) => (c.preserve === 'off' ? '' : c[k]);
   const rows = v.channels
-    .map((c) => `<tr><td>${esc(c.title)}<td><select name="preserve-${c.id}">${option(c, 'off', 'Off')}${option(c, 'new', 'New connections')}${option(c, 'all', 'New and existing connections')}</select><td align="right">${n(c, 'saved')}<td align="right">${n(c, 'failed')}<td align="right">${n(c, 'pending')}`)
+    .map((c) => `<tr><td>${esc(c.title)}<td><select name="preserve-${c.id}">${option(c, 'off', 'Off')}${option(c, 'new', 'New connections')}${option(c, 'all', 'New and existing connections')}</select><td align="right" class="saved">${n(c, 'saved')}<td align="right" class="failed">${n(c, 'failed')}<td align="right" class="pending">${n(c, 'pending')}`)
     .join('');
   const channels = v.ia
     ? `<form method="post"><input type="hidden" name="action" value="save">
@@ -150,17 +150,17 @@ async function userPage(user, s, url, mine, ctx) {
   const ch = url.searchParams.get('channel') ?? '';
   const v = await s.publicBlocks(ch, n);
   if (!v) return notFound(ctx);
-  const short = (t) => (t.length > 48 ? `${t.slice(0, 47)}…` : t);
+  const short = (t) => (t.length > 34 ? `${t.slice(0, 33)}…` : t);
   const options = [['', 'All channels'], ...v.channels.map((c) => [c.slug, c.title])].map(([slug, title]) => `<option value="${esc(slug)}"${slug === ch ? ' selected' : ''}>${esc(title)}`).join('');
   const last = (r) => (r.status === 'failed' ? esc(short(r.error ?? '')) : r.wayback_url ? link(r.wayback_url, r.wayback_at?.slice(0, 10) ?? 'Wayback') : '');
   const rows = v.rows
-    .map((r) => `<tr><td height="32">${r.thumb ? `<img src="${esc(r.thumb)}" width="32" height="24" align="left" alt="">` : ''}<td nowrap>${link(`https://www.are.na/block/${r.block_id}`, short(r.title || 'Untitled'))}<td>${esc(r.status)}<td nowrap>${esc(r.connected_at?.slice(0, 10))}<td nowrap>${last(r)}`)
+    .map((r) => `<tr><td height="32">${r.thumb ? `<img src="${esc(r.thumb)}" width="32" height="24" align="left" alt="">` : ''}<td nowrap><b>${esc(short(r.title || 'Untitled'))}</b><td class="${esc(r.status)}">${esc(r.status)}<td nowrap>${esc(r.connected_at?.slice(0, 10))}<td nowrap>${last(r)}<td nowrap>${link(r.url, 'Original')} ${link(`https://www.are.na/block/${r.block_id}`, 'Are.na')}`)
     .join('');
   const q = (p) => `?${new URLSearchParams({ ...(ch && { channel: ch }), page: p })}`;
   const nav = [n > 1 && `<a href="${q(n - 1)}">Previous</a>`, v.more && `<a href="${q(n + 1)}">Next</a>`].filter(Boolean).join(' ');
   return page(
     ctx,
     user,
-    `${header('Blocks', mine ? [['Configuration', '/'], ['Blocks', '']] : [['Blocks', '']])}<form><select name="channel">${options}</select> <button>Show</button></form><table><tr><th><th align="left">Block<th align="left">Status<th align="left">Added<th align="left">Wayback${rows}</table><p>${nav}`,
+    `${header('Blocks', mine ? [['Configuration', '/'], ['Blocks', '']] : [['Blocks', '']])}<form><select name="channel">${options}</select> <button>Show</button></form><table><tr><th><th align="left">Block<th align="left">Status<th align="left">Added<th align="left">Wayback<th align="left">Links${rows}</table><p>${nav}`,
   );
 }

@@ -214,9 +214,9 @@ export class Archiver extends DurableObject {
     const id = channels.find((c) => c.slug === slug)?.id ?? null;
     const rows = this.rows(
       `SELECT b.*, c.title channel FROM (
-        SELECT connection_id, channel_id, block_id, title, thumb, connected_at, status, wayback_url, wayback_at, error FROM results
-        UNION ALL SELECT connection_id, channel_id, block_id, title, thumb, connected_at, 'pending', NULL, NULL, NULL FROM jobs WHERE state != 'write'
-        UNION ALL SELECT connection_id, channel_id, block_id, title, thumb, connected_at, status, wayback_url, wayback_at, error FROM jobs WHERE state = 'write'
+        SELECT connection_id, channel_id, block_id, title, url, thumb, connected_at, status, wayback_url, wayback_at, error FROM results
+        UNION ALL SELECT connection_id, channel_id, block_id, title, url, thumb, connected_at, 'pending', NULL, NULL, NULL FROM jobs WHERE state != 'write'
+        UNION ALL SELECT connection_id, channel_id, block_id, title, url, thumb, connected_at, status, wayback_url, wayback_at, error FROM jobs WHERE state = 'write'
       ) b JOIN channels c ON c.id = b.channel_id WHERE ? IS NULL OR b.channel_id = ? ORDER BY b.connected_at DESC LIMIT 51 OFFSET ?`,
       id, id, (page - 1) * 50,
     );
