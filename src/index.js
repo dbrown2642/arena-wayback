@@ -9,7 +9,7 @@ const setCookie = (name, value, maxAge) => `${name}=${value}; Path=/; HttpOnly; 
 const THEMES = { Auto: 'light dark', Light: 'light', Dark: 'dark' };
 
 function page(ctx, title, body, status = 200) {
-  const footer = `<p><br><form action="/theme" onchange="this.submit()"><small>Theme: ${Object.keys(THEMES).map((t) => `<label><input type="radio" name="theme" value="${t}"${t === ctx.theme ? ' checked' : ''}> ${t}</label>`).join(' ')}<input type="hidden" name="to" value="${esc(ctx.to)}"></small></form>`;
+  const footer = `<p><br><form action="/theme" onchange="this.submit()"><small>Theme: ${Object.keys(THEMES).map((t) => `<label><input type="radio" name="theme" value="${t}"${t === ctx.theme ? ' checked' : ''}> ${t}</label>`).join(' ')}<input type="hidden" name="to" value="${esc(ctx.to)}"></small></form>${ctx.me ? '<p><small><a href="/logout">Sign out</a></small>' : ''}`;
   const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="${THEMES[ctx.theme]}"><title>${esc(title)}</title><style>td table { border-spacing: 0 } td td, td th { padding: .25em 1em .25em 0 } select, button, input { font-family: inherit } .saved { color: light-dark(#1a7f37, #3fb950) } .failed { color: light-dark(#cf222e, #f85149) } .pending { color: light-dark(#9a6700, #d29922) } .thumb { display: block; width: 28px; height: 28px; object-fit: cover; box-sizing: border-box } div.thumb { border: 1px solid GrayText }</style><table width="100%"><tr><td><td width="800"><font face="system-ui, sans-serif">${body}${footer}</font><td></table>`;
   return new Response(html, { status, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
 }
@@ -43,7 +43,7 @@ export default {
     const stub = (slug) => env.ARCHIVER.get(env.ARCHIVER.idFromName(slug));
     const me = await session(req, env);
     const theme = cookie(req, 'theme');
-    const ctx = { theme: THEMES[theme] ? theme : 'Auto', to: url.pathname + url.search };
+    const ctx = { theme: THEMES[theme] ? theme : 'Auto', to: url.pathname + url.search, me };
     if (a === 'theme') {
       const to = url.searchParams.get('to') || '/';
       const t = THEMES[url.searchParams.get('theme')] ? url.searchParams.get('theme') : 'Auto';
@@ -119,7 +119,7 @@ async function settings(me, s, url, ctx) {
   return page(
     ctx,
     'arena-wayback',
-    `${header('Configuration', [['Configuration', '/'], ['Blocks', `/${esc(me)}`], ['Sign out', '/logout']])}
+    `${header('Configuration', [['Configuration', '/'], ['Blocks', `/${esc(me)}`]]])}
 ${paused}${error ? `<p><strong>${esc(error)}</strong>` : ''}${url.searchParams.has('saved') ? '<p><strong>Saved.</strong>' : ''}
 <p>Saves the source URL of each block in the selected channels to the <a href="https://web.archive.org/">Wayback Machine</a>, then adds these fields to the block's connection in that channel: <code>wayback_url</code>, <code>wayback_at</code>, <code>wayback_status</code>, <code>wayback_source</code>, <code>wayback_error</code>. Connection metadata isn't shown on the Are.na website but is accessible through the API.
 <p>Private channels are not archived or stored. This tool stores your settings, your Are.na token and archive.org keys in encrypted form, and a record of each preserved block. You can delete all of it at any time from the bottom of this page.
