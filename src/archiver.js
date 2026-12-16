@@ -116,12 +116,12 @@ export class Archiver extends DurableObject {
   async listChannels(b) {
     const out = [];
     for (let page = 1; page <= 10; page++) {
-      const { data } = await this.arena(b, `/users/${this.get('user_id')}/contents?type=Channel&sort=updated_at_desc&per=100&page=${page}`);
+      const { data } = await this.arena(b, `/users/${this.get('user_id')}/contents?type=Channel&per=100&page=${page}`);
       if (!data) throw new Stop();
       out.push(...data.data);
       if (!data.meta.has_more_pages) break;
     }
-    return out;
+    return out.sort((a, c) => c.updated_at.localeCompare(a.updated_at));
   }
 
   async settingsView() {
