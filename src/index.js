@@ -34,8 +34,9 @@ const at = (ms) => new Date(Date.now() + ms).toLocaleTimeString();
 const show = () => {
   const live = document.getElementById('live');
   if (!live) return 0;
-  const wait = Number(live.dataset.wait);
-  live.textContent = \`As of \${at(0)} (refreshes \${at(wait + 2000)})\`;
+  // Search results read every block, so they stay as they are until reloaded.
+  const wait = new URLSearchParams(location.search).get('q') ? 0 : Number(live.dataset.wait);
+  live.textContent = \`As of \${at(0)}\${wait ? \` (refreshes \${at(wait + 2000)})\` : ''}\`;
   const q = document.getElementById('quota');
   const { used, limit, resume } = live.dataset;
   if (q) q.textContent = used ? \`\${used}/\${limit} existing blocks synced today\${+resume ? \` (resumes \${new Date(+resume).toLocaleTimeString()})\` : ''}\` : '';
@@ -65,7 +66,8 @@ const update = async () => {
   const wait = show();
   if (wait) setTimeout(update, wait + 2000);
 };
-setTimeout(update, show() + 2000);
+const first = show();
+if (first) setTimeout(update, first + 2000);
 </script>`;
 // Small grey lines under the nav: update times and today's use of the daily limit on the left, the account on the right.
 const meta = (ctx, wait = 0, quota = null) => {
