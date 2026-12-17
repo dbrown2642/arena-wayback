@@ -257,6 +257,6 @@ async function userPage(user, s, url, mine, ctx) {
   return page(
     ctx,
     mine ? 'Blocks' : `${user}'s blocks`,
-    `${header('Blocks', nav(ctx.me), meta(ctx, v.wait, mine && v.quota))}<form class="filter">${select('channel', ch, [['', 'All channels'], ...v.channels.map((c) => [c.slug, c.title])])} <input type="search" name="q" value="${esc(term)}" placeholder="Title, URL or block ID"> ${select('status', status, [['', 'All statuses'], ['saved', 'Saved'], ['failed', 'Failed'], ['pending', 'Pending']])} <button>Search</button></form><br><div class="wide" id="blocks" data-live><table class="blocks cards"><tr><th><th align="left">Block<th align="left">Status<th align="left">Snapshot<th align="left">Connected${rows}</table><p>${v.rows.length ? pager : term || status ? 'No blocks match.' : ''}</div>`,
+    `${header('Blocks', nav(ctx.me), meta(ctx, v.wait, mine && v.quota))}<form class="filter">${select('channel', ch, [['', 'All channels'], ...v.channels.map((c) => [c.slug, c.title])])} ${select('status', status, [['', 'All statuses'], ['saved', 'Saved'], ['failed', 'Failed'], ['pending', 'Pending']])} <input type="search" name="q" value="${esc(term)}" placeholder="Title, URL or block ID"> <button>Search</button></form><br><div class="wide" id="blocks" data-live><table class="blocks cards"><tr><th><th align="left">Block<th align="left">Status<th align="left">Snapshot<th align="left">Connected${rows}</table><p>${v.rows.length ? pager : term || status ? 'No blocks match.' : ''}</div>`,
   );
 }
