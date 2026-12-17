@@ -112,11 +112,17 @@ async function session(req, env) {
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
-    const [a, b, ...rest] = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
     const stub = (slug) => env.ARCHIVER.get(env.ARCHIVER.idFromName(slug));
     const me = await session(req, env);
     const theme = cookie(req, 'theme');
     const ctx = { theme: THEMES[theme] ? theme : 'Auto', to: url.pathname + url.search, me };
+    let parts;
+    try {
+      parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
+    } catch {
+      return notFound(ctx);
+    }
+    const [a, b, ...rest] = parts;
     if (a === 'theme') {
       const to = url.searchParams.get('to') || '/';
       const t = THEMES[url.searchParams.get('theme')] ? url.searchParams.get('theme') : 'Auto';

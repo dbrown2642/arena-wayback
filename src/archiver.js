@@ -48,8 +48,6 @@ export class Archiver extends DurableObject {
       sql.exec("DELETE FROM results WHERE status = 'failed'");
       this.set('rechecked', 1);
     }
-    // A retry waits at most 10 minutes.
-    sql.exec("UPDATE jobs SET next_at = min(next_at, ?) WHERE state = 'queued'", Date.now() + 10 * MIN);
   }
 
   ready() {
@@ -330,7 +328,9 @@ export class Archiver extends DurableObject {
   // Returns the live channel, or purges it if it is gone or private.
   async checkChannel(b, id) {
     if (this.fresh.has(id)) return this.fresh.get(id);
-    const { data } = await this.arena(b, `/channels/${id}`);
+    const { res, data } = await this.arena(b, `/channels/${id}`);
+    // Only a channel Are.na says is gone or private is purged; any other error waits for a later run.
+    if (!data && res.status !== 403 && res.status !== 404) throw new Stop();
     if (!data || data.visibility === 'private') {
       this.purge(id);
       this.fresh.set(id, null);
@@ -435,18 +435,19 @@ export class Archiver extends DurableObject {
     const slots = Math.min(CAP.submit - recent.length, (await this.wayback(b, `${WAYBACK}/save/status/user?_t=${Date.now()}`)).available ?? 0);
     for (const j of queued) {
       if (!(await this.checkChannel(b, j.channel_id))) continue;
-      if (j.existing && !j.attempts) {
-        if (this.left() <= 0) continue;
-        this.useExisting();
-      }
+      // An existing block counts against today's limit only once it is settled or submitted.
+      const counts = j.existing && !j.attempts;
+      if (counts && this.left() <= 0) continue;
       if (this.get('older') === 'original' && j.created_at && Date.parse(j.created_at) < Date.now() - DAY) {
         const hit = await this.closest(b, j);
         if (hit) {
+          if (counts) this.useExisting();
           this.settle(j, 'saved', hit.url, hit.at);
           continue;
         }
       }
       if (b.submit >= slots) continue;
+      if (counts) this.useExisting();
       b.submit++;
       recent.push(Date.now());
       this.set('spn_times', JSON.stringify(recent));
