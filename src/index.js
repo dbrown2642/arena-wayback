@@ -244,19 +244,19 @@ async function userPage(user, s, url, mine, ctx) {
   if (!Number.isSafeInteger(n) || n < 1 || !Number.isSafeInteger(n * 50)) return notFound(ctx);
   const ch = url.searchParams.get('channel') ?? '';
   const term = (url.searchParams.get('q') ?? '').trim();
-  const failed = url.searchParams.has('failed');
-  const v = await s.publicBlocks(ch, n, term, url.searchParams.has('live'), failed);
+  const status = ['saved', 'failed', 'pending'].find((x) => x === url.searchParams.get('status')) ?? '';
+  const v = await s.publicBlocks(ch, n, term, url.searchParams.has('live'), status);
   if (!v) return notFound(ctx);
   const rows = v.rows
     .map((r) => `<tr><td>${r.thumb ? `<img class="thumb" src="${esc(r.thumb)}" alt="" loading="lazy">` : '<div class="thumb"></div>'}<td class="title"><div><span>${esc(r.title || 'Untitled')}</span>${isHttp(r.url) ? ` <a href="${esc(r.url)}" target="_blank">source</a>` : ''}</div><td class="${esc(r.status)}">${r.status === 'failed' ? `<details id="why-${r.connection_id}"><summary>failed</summary></details>` : esc(r.status)}<td nowrap${r.status === 'saved' ? ' data-label="Snapshot"' : ''}>${r.status === 'saved' && r.wayback_url ? link(r.wayback_url, r.wayback_at?.slice(0, 10) ?? 'Wayback') : r.status === 'failed' && mine ? `<form method="post" action="/retry?${new URLSearchParams({ to: url.pathname + url.search })}"><input type="hidden" name="id" value="${r.connection_id}"><button>Retry</button></form>` : ''}<td nowrap data-label="Connected">${link(`https://www.are.na/block/${r.block_id}`, r.connected_at?.slice(0, 10) ?? '')}${r.status === 'failed' ? `<tr class="why"><td><td colspan="4">${esc(r.error ?? '')}` : ''}`)
     .join('');
-  const q = (p) => `?${new URLSearchParams({ ...(ch && { channel: ch }), ...(term && { q: term }), ...(failed && { failed: '' }), page: p })}`;
+  const q = (p) => `?${new URLSearchParams({ ...(ch && { channel: ch }), ...(term && { q: term }), ...(status && { status }), page: p })}`;
   const first = (n - 1) * 50 + 1;
   const range = v.rows.length && `${first}–${first + v.rows.length - 1} of ${v.total}`;
   const pager = [n > 1 && `<a href="${q(n - 1)}">Previous</a>`, range, v.more && `<a href="${q(n + 1)}">Next</a>`].filter(Boolean).join(' ');
   return page(
     ctx,
     mine ? 'Blocks' : `${user}'s blocks`,
-    `${header('Blocks', nav(ctx.me), meta(ctx, v.wait, mine && v.quota))}<form class="filter">${select('channel', ch, [['', 'All channels'], ...v.channels.map((c) => [c.slug, c.title])])} <input type="search" name="q" value="${esc(term)}" placeholder="Title, URL or block ID"> <label><input type="checkbox" name="failed"${failed ? ' checked' : ''}> Failed only</label> <button>Search</button></form><br><div class="wide" id="blocks" data-live><table class="blocks cards"><tr><th><th align="left">Block<th align="left">Status<th align="left">Snapshot<th align="left">Connected${rows}</table><p>${v.rows.length ? pager : term || failed ? 'No blocks match.' : ''}</div>`,
+    `${header('Blocks', nav(ctx.me), meta(ctx, v.wait, mine && v.quota))}<form class="filter">${select('channel', ch, [['', 'All channels'], ...v.channels.map((c) => [c.slug, c.title])])} <input type="search" name="q" value="${esc(term)}" placeholder="Title, URL or block ID"> ${select('status', status, [['', 'All statuses'], ['saved', 'Saved'], ['failed', 'Failed'], ['pending', 'Pending']])} <button>Search</button></form><br><div class="wide" id="blocks" data-live><table class="blocks cards"><tr><th><th align="left">Block<th align="left">Status<th align="left">Snapshot<th align="left">Connected${rows}</table><p>${v.rows.length ? pager : term || status ? 'No blocks match.' : ''}</div>`,
   );
 }

@@ -239,14 +239,14 @@ export class Archiver extends DurableObject {
   // RPC: public pages
 
   // q matches a block's title or source URL, or its ID (also taken from an Are.na block URL).
-  async publicBlocks(slug, page, q = '', follow = false, failed = false) {
+  async publicBlocks(slug, page, q = '', follow = false, status = '') {
     if (follow && this.running) await this.done;
     if (!this.ready()) return null;
     const channels = this.rows('SELECT id, slug, title FROM channels ORDER BY title');
     const id = channels.find((c) => c.slug === slug)?.id ?? null;
     const block = Number(q.match(/^\d+$/)?.[0] ?? q.match(/are\.na\/block\/(\d+)/)?.[1] ?? -1);
-    const where = "WHERE (? IS NULL OR channel_id = ?) AND (? = '' OR title LIKE ? OR url LIKE ? OR block_id = ?) AND (? = 0 OR status = 'failed')";
-    const terms = [id, id, q, `%${q}%`, `%${q}%`, block, failed ? 1 : 0];
+    const where = "WHERE (? IS NULL OR channel_id = ?) AND (? = '' OR title LIKE ? OR url LIKE ? OR block_id = ?) AND (? = '' OR coalesce(status, 'pending') = ?)";
+    const terms = [id, id, q, `%${q}%`, `%${q}%`, block, status, status];
     const rows = this.rows(`SELECT connection_id, block_id, title, url, thumb, connected_at, coalesce(status, 'pending') status, wayback_url, wayback_at, error FROM blocks ${where} ORDER BY connected_at DESC, connection_id DESC LIMIT 50 OFFSET ?`, ...terms, (page - 1) * 50);
     const total = this.rows(`SELECT count(*) n FROM blocks ${where}`, ...terms)[0].n;
     return { channels, rows, more: page * 50 < total, total, quota: this.quota(), wait: await this.wait() };
