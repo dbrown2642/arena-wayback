@@ -21,15 +21,15 @@ const ABOUT = `<p>Saves the source URL of each block in the selected channels to
 const LIVE = `<script>
 const live = document.getElementById('live');
 const at = (ms) => new Date(Date.now() + ms).toLocaleTimeString();
-const running = () => (live.textContent = \`Updated \${last}. Next update when the current run finishes.\`);
+const running = () => (live.textContent = \`Updated \${last} (next after the current run)\`);
 let last;
 const show = (wait) => {
   last = at(0);
   if (wait === 1) running();
-  else live.textContent = \`Updated \${last}.\${wait ? \` Next update at \${at(wait + 2000)}.\` : ''}\`;
+  else live.textContent = \`Updated \${last}\${wait ? \` (next \${at(wait + 2000)})\` : ''}\`;
   const q = document.getElementById('quota');
   const { used, limit, resume } = live.dataset;
-  if (q && used) q.textContent = \` (\${used}/\${limit} existing blocks synced today\${+resume ? \`, continues at \${new Date(+resume).toLocaleTimeString()}\` : ''})\`;
+  if (q && used) q.textContent = \`\${used}/\${limit} existing blocks synced today\${+resume ? \` (resumes \${new Date(+resume).toLocaleTimeString()})\` : ''}\`;
 };
 const apply = async () => {
   if (live.dataset.src) {
@@ -65,11 +65,11 @@ const update = async () => {
 show(Number(live.dataset.wait));
 setTimeout(update, Number(live.dataset.wait) + 2000);
 </script>`;
-// Small grey lines under the nav: who is signed in, with today's use of the daily limit, then the update times.
+// Small grey lines under the nav: who is signed in, the update times, then today's use of the daily limit.
 const meta = (ctx, wait = 0, src = '', quota = null) => {
-  const who = ctx.me ? `Signed in as <a href="https://www.are.na/${esc(ctx.me)}" target="_blank">${esc(ctx.me)}</a><span id="quota"></span>` : '';
+  const who = ctx.me ? `Signed in as ${esc(ctx.me)}` : '';
   const live = wait ? `<span id="live" data-wait="${wait}"${src ? ` data-src="${src}"` : ''}${quota ? ` data-used="${quota.used}" data-limit="${quota.limit}" data-resume="${quota.resume}"` : ''}></span>` : '';
-  return who || live ? `<p class="meta">${who}${who && live ? '<br>' : ''}${live}` : '';
+  return who || live ? `<p class="meta">${[who, live, quota && live && '<span id="quota"></span>'].filter(Boolean).join('<br>')}` : '';
 };
 
 function page(ctx, title, body, status = 200) {
