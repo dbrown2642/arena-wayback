@@ -269,8 +269,11 @@ export class Archiver extends DurableObject {
     else if (status) add('status = ?', status);
     const where = parts.length ? `WHERE ${parts.join(' AND ')}` : '';
     const rows = this.rows(`SELECT connection_id, block_id, title, url, thumb, connected_at, coalesce(status, 'pending') status, wayback_url, wayback_at, error FROM blocks ${where} ORDER BY connected_at DESC, connection_id DESC LIMIT 50 OFFSET ?`, ...terms, (page - 1) * 50);
-    // Only a search has to count blocks; channel and status totals are kept in counts.
-    const total = q
+    // A page with room left is the last one, so the total is known. Otherwise only a search has
+    // to count blocks; channel and status totals are kept in counts.
+    const total = (rows.length || page === 1) && rows.length < 50
+      ? (page - 1) * 50 + rows.length
+      : q
       ? this.rows(`SELECT count(*) n FROM blocks ${where}`, ...terms)[0].n
       : this.rows(`SELECT coalesce(sum(n), 0) n FROM counts ${where.replace('status IS NULL', "status = 'pending'")}`, ...terms)[0].n;
     return { channels, rows, more: page * 50 < total, total, quota: this.quota(), wait: await this.wait() };
