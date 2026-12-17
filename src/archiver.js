@@ -196,6 +196,18 @@ export class Archiver extends DurableObject {
       wait: await this.wait(),
     };
   }
+  async saveKeys(access, secret) {
+    const res = await fetch(`${WAYBACK}/save/status/user?_t=${Date.now()}`, { headers: { Accept: 'application/json', Authorization: `LOW ${access}:${secret}`, 'User-Agent': UA } }).catch(() => null);
+    const data = await res?.json().catch(() => null);
+    if (!res?.ok || typeof data?.available !== 'number') return 'archive.org did not accept those keys.';
+    await this.seal('ia_keys', `${access}:${secret}`);
+    if (this.get('paused') === 'ia') this.set('paused', null);
+    await this.wake();
+    return null;
+  }
+  removeKeys() {
+    this.set('ia_keys', null);
+  }
   // Changes only the channels that were on the page (the keys of s.preserve).
   async saveSettings(s) {
     this.set('trigger', s.trigger === 'my_new_blocks' ? 'my_new_blocks' : 'any_connection');
