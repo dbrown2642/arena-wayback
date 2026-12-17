@@ -10,10 +10,6 @@ const CAP = { fetch: 45, submit: 6, write: 25 };
 const DISCOVER = 12;
 const BACKFILL = 20;
 
-// A block's status is NULL until it is saved or failed. finding: existing blocks are still being found, so pending will grow.
-const COUNTS = `(SELECT count(*) FROM blocks b WHERE b.channel_id = c.id AND b.status = 'saved') saved,
-  (SELECT count(*) FROM blocks b WHERE b.channel_id = c.id AND b.status = 'failed') failed,
-  (SELECT count(*) FROM blocks b WHERE b.channel_id = c.id AND b.status IS NULL) pending, c.backfill_page IS NOT NULL finding`;
 
 // Account-level SPN2 errors: back off instead of counting against the block.
 const ACCOUNT_ERROR = /user-session-limit|max-daily-bandwidth|celery|already reached the limit|cannot start capture|captures per day/i;
@@ -43,6 +39,21 @@ export class Archiver extends DurableObject {
     // existing: includes existing blocks. backfill_page: next page of existing blocks to find, NULL when done.
     // checked_at: the channel's updated_at when its last finished scan started. looked_at: when discovery last looked at it.
     sql.exec('CREATE TABLE IF NOT EXISTS channels (id INTEGER PRIMARY KEY, slug TEXT, title TEXT, existing INTEGER, backfill_page INTEGER, watermark TEXT, checked_at TEXT, looked_at INTEGER DEFAULT 0)');
+    // The queue in capture order, and the Blocks page in its order, by channel and by status.
+    sql.exec('CREATE INDEX IF NOT EXISTS blocks_queue ON blocks (state, existing, connected_at)');
+    sql.exec('CREATE INDEX IF NOT EXISTS blocks_connected ON blocks (connected_at)');
+    sql.exec('CREATE INDEX IF NOT EXISTS blocks_channel ON blocks (channel_id, connected_at)');
+    sql.exec('CREATE INDEX IF NOT EXISTS blocks_status ON blocks (status, connected_at)');
+    // Blocks per channel and status ('pending' while NULL), kept by SQLite as blocks change,
+    // so pages don't count every block. Filled from blocks when the table is new.
+    const fill = !this.rows("SELECT 1 FROM sqlite_master WHERE name = 'counts'").length;
+    sql.exec('CREATE TABLE IF NOT EXISTS counts (channel_id INTEGER, status TEXT, n INTEGER, PRIMARY KEY (channel_id, status))');
+    if (fill) sql.exec("INSERT INTO counts SELECT channel_id, coalesce(status, 'pending'), count(*) FROM blocks GROUP BY 1, 2");
+    const add = "INSERT INTO counts VALUES (new.channel_id, coalesce(new.status, 'pending'), 1) ON CONFLICT (channel_id, status) DO UPDATE SET n = n + 1";
+    const remove = "UPDATE counts SET n = n - 1 WHERE channel_id = old.channel_id AND status = coalesce(old.status, 'pending')";
+    sql.exec(`CREATE TRIGGER IF NOT EXISTS count_insert AFTER INSERT ON blocks BEGIN ${add}; END`);
+    sql.exec(`CREATE TRIGGER IF NOT EXISTS count_delete AFTER DELETE ON blocks BEGIN ${remove}; END`);
+    sql.exec(`CREATE TRIGGER IF NOT EXISTS count_update AFTER UPDATE OF status ON blocks WHEN old.status IS NOT new.status BEGIN ${remove}; ${add}; END`);
   }
 
   ready() {
@@ -176,7 +187,12 @@ export class Archiver extends DurableObject {
       error = 'Could not load your channels from Are.na.';
       owned = this.rows('SELECT * FROM owned ORDER BY updated_at DESC');
     }
-    const on = new Map(this.rows(`SELECT id, existing, ${COUNTS} FROM channels c`).map((r) => [r.id, r]));
+    // A block's status is NULL until it is saved or failed. finding: existing blocks are still being found, so pending will grow.
+    const on = new Map(this.rows('SELECT id, existing, backfill_page IS NOT NULL finding FROM channels').map((r) => [r.id, { ...r, saved: 0, failed: 0, pending: 0 }]));
+    for (const r of this.rows('SELECT * FROM counts')) {
+      const c = on.get(r.channel_id);
+      if (c) c[r.status] = r.n;
+    }
     const channels = owned
       .filter((c) => c.visibility !== 'private')
       .map((c) => {
@@ -243,16 +259,26 @@ export class Archiver extends DurableObject {
     const channels = this.rows('SELECT id, slug, title FROM channels ORDER BY title');
     const id = channels.find((c) => c.slug === slug)?.id ?? null;
     const block = Number(q.match(/^\d+$/)?.[0] ?? q.match(/are\.na\/block\/(\d+)/)?.[1] ?? -1);
-    const where = "WHERE (? IS NULL OR channel_id = ?) AND (? = '' OR title LIKE ? OR url LIKE ? OR block_id = ?) AND (? = '' OR coalesce(status, 'pending') = ?)";
-    const terms = [id, id, q, `%${q}%`, `%${q}%`, block, status, status];
+    // Only the filters in use, so SQLite can use the indexes.
+    const parts = [];
+    const terms = [];
+    const add = (sql, ...t) => parts.push(sql) && terms.push(...t);
+    if (id) add('channel_id = ?', id);
+    if (q) add('(title LIKE ? OR url LIKE ? OR block_id = ?)', `%${q}%`, `%${q}%`, block);
+    if (status === 'pending') add('status IS NULL');
+    else if (status) add('status = ?', status);
+    const where = parts.length ? `WHERE ${parts.join(' AND ')}` : '';
     const rows = this.rows(`SELECT connection_id, block_id, title, url, thumb, connected_at, coalesce(status, 'pending') status, wayback_url, wayback_at, error FROM blocks ${where} ORDER BY connected_at DESC, connection_id DESC LIMIT 50 OFFSET ?`, ...terms, (page - 1) * 50);
-    const total = this.rows(`SELECT count(*) n FROM blocks ${where}`, ...terms)[0].n;
+    // Only a search has to count blocks; channel and status totals are kept in counts.
+    const total = q
+      ? this.rows(`SELECT count(*) n FROM blocks ${where}`, ...terms)[0].n
+      : this.rows(`SELECT coalesce(sum(n), 0) n FROM counts ${where.replace('status IS NULL', "status = 'pending'")}`, ...terms)[0].n;
     return { channels, rows, more: page * 50 < total, total, quota: this.quota(), wait: await this.wait() };
   }
   // Milliseconds until the page should check again (the page adds 2 seconds): 1 second
   // during a run, else until the next run; 0 when no channel is preserving.
   async wait() {
-    if (!this.rows('SELECT count(*) n FROM channels')[0].n) return 0;
+    if (!this.rows('SELECT 1 FROM channels LIMIT 1').length) return 0;
     if (this.running) return 1000;
     const at = await this.ctx.storage.getAlarm();
     return at ? Math.max(at - Date.now(), 1000) : 0;
@@ -300,10 +326,10 @@ export class Archiver extends DurableObject {
     // Captures count only while they can run: keys present and archive.org not paused.
     const capturing = this.ok('ia') && this.get('ia_keys');
     const due =
-      (capturing ? this.queued('count(*) n')[0].n + this.rows("SELECT count(*) n FROM blocks WHERE state = 'submitted'")[0].n : 0) +
-      this.rows("SELECT count(*) n FROM blocks WHERE state = 'write' AND next_at <= ?", Date.now())[0].n +
-      this.rows('SELECT count(*) n FROM channels WHERE backfill_page IS NOT NULL OR looked_at <= ?', Date.now() - 5 * MIN)[0].n;
-    console.log(JSON.stringify({ ...b, due, arena_until: this.get('arena_until'), ia_until: this.get('ia_until'), paused: this.get('paused') }));
+      (capturing && (this.queued('1', 'LIMIT 1').length || this.rows("SELECT 1 FROM blocks WHERE state = 'submitted' LIMIT 1").length)) ||
+      this.rows("SELECT 1 FROM blocks WHERE state = 'write' AND next_at <= ? LIMIT 1", Date.now()).length ||
+      this.rows('SELECT 1 FROM channels WHERE backfill_page IS NOT NULL OR looked_at <= ? LIMIT 1', Date.now() - 5 * MIN).length;
+    console.log(JSON.stringify({ ...b, due: !!due, arena_until: this.get('arena_until'), ia_until: this.get('ia_until'), paused: this.get('paused') }));
     return due ? MIN : 5 * MIN;
   }
 
@@ -397,7 +423,7 @@ export class Archiver extends DurableObject {
   }
   // Blocks ready to capture: new ones, and existing ones while today's limit lasts.
   queued(cols, tail = '') {
-    return this.rows(`SELECT ${cols} FROM blocks WHERE state = 'queued' AND next_at <= ? AND (existing = 0 OR ?) ${tail}`, Date.now(), this.left() > 0 ? 1 : 0);
+    return this.rows(`SELECT ${cols} FROM blocks WHERE state = 'queued' AND existing <= ? AND next_at <= ? ${tail}`, this.left() > 0 ? 1 : 0, Date.now());
   }
 
   consider(item, channelId, existing = 0) {
@@ -542,5 +568,6 @@ export class Archiver extends DurableObject {
     this.set(`scan_${id}`, null);
     this.rows('DELETE FROM channels WHERE id = ?', id);
     this.rows('DELETE FROM blocks WHERE channel_id = ?', id);
+    this.rows('DELETE FROM counts WHERE channel_id = ?', id);
   }
 }
