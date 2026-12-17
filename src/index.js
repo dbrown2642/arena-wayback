@@ -9,23 +9,28 @@ const setCookie = (name, value, maxAge) => `${name}=${value}; Path=/; HttpOnly; 
 const THEMES = { Auto: 'light dark', Light: 'light', Dark: 'dark' };
 
 // Refreshes the counts or the blocks table just after each background run.
-const ABOUT = `<p>Saves the source URL of each block in the selected channels to the <a href="https://web.archive.org/">Wayback Machine</a>.
-<details><summary>Details</summary>
-<p>Adds these fields to the block's connection in that channel:
+const ABOUT = `<p>Saves the source URL of each block in the selected channels to the <a href="https://web.archive.org/">Wayback Machine</a>, then adds these fields to the block's connection in that channel:
 <ul><li><code>wayback_status</code>: <code>saved</code> or <code>failed</code>
 <li><code>wayback_url</code>: the snapshot
 <li><code>wayback_at</code>: when the snapshot was taken
 <li><code>wayback_source</code>: the URL that was saved
 <li><code>wayback_error</code>: why it failed, if it did</ul>
 <p><a href="https://www.are.na/developers/explore/connection/getConnection" target="_blank">Connection metadata</a> isn't shown on the Are.na website but is accessible through the API.
-<p>Private channels are not archived or stored. This tool stores your settings, your Are.na token and archive.org keys in encrypted form, and a record of each preserved block. You can delete all of it at any time from the bottom of the Configuration page. The source code is on <a href="https://github.com/dbrown2642/arena-wayback" target="_blank">GitHub</a>.
-</details>`;
+<p>Private channels are not archived or stored. This tool stores your settings, your Are.na token and archive.org keys in encrypted form, and a record of each preserved block. You can delete all of it at any time from the bottom of the Configuration page. The source code is on <a href="https://github.com/dbrown2642/arena-wayback" target="_blank">GitHub</a>.`;
 
 const LIVE = `<script>
 const live = document.getElementById('live');
 const at = (ms) => new Date(Date.now() + ms).toLocaleTimeString();
-const quota = ({ used, limit, resume } = live.dataset) => (used ? \` Daily limit for existing blocks: \${used} of \${limit} used.\${+resume ? \` Continues at \${new Date(+resume).toLocaleTimeString()}.\` : ''}\` : '');
-const show = (wait) => (live.textContent = \`Updated \${at(0)}.\${wait ? \` Next update at \${at(wait + 2000)}.\` : ''}\${quota()}\`);
+const running = () => (live.textContent = \`Updated \${last}. Next update when the current run finishes.\`);
+let last;
+const show = (wait) => {
+  last = at(0);
+  if (wait === 1) running();
+  else live.textContent = \`Updated \${last}.\${wait ? \` Next update at \${at(wait + 2000)}.\` : ''}\`;
+  const q = document.getElementById('quota');
+  const { used, limit, resume } = live.dataset;
+  if (q && used) q.textContent = \` (\${used}/\${limit} existing blocks synced today\${+resume ? \`, continues at \${new Date(+resume).toLocaleTimeString()}\` : ''})\`;
+};
 const apply = async () => {
   if (live.dataset.src) {
     const r = await (await fetch(live.dataset.src)).json();
@@ -46,7 +51,7 @@ const apply = async () => {
 const update = async () => {
   if (document.hidden) return document.addEventListener('visibilitychange', update, { once: true });
   let wait;
-  const slow = setTimeout(() => (live.textContent = 'Run in progress. Updates when it finishes.'), 1000);
+  const slow = setTimeout(running, 1000);
   try {
     wait = await apply();
   } catch {
@@ -60,11 +65,16 @@ const update = async () => {
 show(Number(live.dataset.wait));
 setTimeout(update, Number(live.dataset.wait) + 2000);
 </script>`;
-const live = (wait, src, quota) => (wait ? `<p id="live" data-wait="${wait}"${src ? ` data-src="${src}"` : ''}${quota ? ` data-used="${quota.used}" data-limit="${quota.limit}" data-resume="${quota.resume}"` : ''}>` : '');
+// Small grey lines under the nav: who is signed in, with today's use of the daily limit, then the update times.
+const meta = (ctx, wait = 0, src = '', quota = null) => {
+  const who = ctx.me ? `Signed in as <a href="https://www.are.na/${esc(ctx.me)}" target="_blank">${esc(ctx.me)}</a><span id="quota"></span>` : '';
+  const live = wait ? `<span id="live" data-wait="${wait}"${src ? ` data-src="${src}"` : ''}${quota ? ` data-used="${quota.used}" data-limit="${quota.limit}" data-resume="${quota.resume}"` : ''}></span>` : '';
+  return who || live ? `<p class="meta">${who}${who && live ? '<br>' : ''}${live}` : '';
+};
 
 function page(ctx, title, body, status = 200) {
   const footer = `<p><br><form action="/theme" onchange="this.submit()"><small>Theme: ${Object.keys(THEMES).map((t) => `<label><input type="radio" name="theme" value="${t}"${t === ctx.theme ? ' checked' : ''}> ${t}</label>`).join(' ')}<input type="hidden" name="to" value="${esc(ctx.to)}"></small></form>${ctx.me ? '<p><small><a href="/logout">Sign out</a></small>' : ''}`;
-  const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="${THEMES[ctx.theme]}"><title>${esc(title === 'Arena Wayback' ? title : `${title} | Arena Wayback`)}</title><script type="speculationrules">{"prefetch":[{"where":{"and":[{"href_matches":"/*"},{"not":{"href_matches":"/logout"}},{"not":{"href_matches":"/login"}}]},"eagerness":"moderate"}]}</script><style>body { max-width: 800px; margin: 1em auto; padding: 0 8px; font-family: system-ui, sans-serif; font-size: 1.125em; line-height: 1.5 } table { border-spacing: 0 } td, th { padding: .25em 1em .25em 0 } .wide { overflow-x: auto } select, button, input { font-family: inherit } .saved { color: light-dark(#1a7f37, #3fb950) } .failed { color: light-dark(#cf222e, #f85149) } .pending { color: light-dark(#9a6700, #d29922) } td[data-unit] { white-space: nowrap } .thumb { display: block; width: 28px; height: 28px; object-fit: cover; box-sizing: border-box } img.thumb { background: light-dark(#ddd, #444) } div.thumb { border: 1px solid GrayText } .reason { display: none } .blocks { width: 100% } .title { width: 100%; max-width: 0 } .title div { display: flex; gap: .5em; align-items: baseline } .title span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap } #live { font-size: smaller; color: GrayText } code { font-family: ui-monospace, monospace } .filter { display: flex; flex-wrap: wrap; gap: .5em } @media (max-width: 600px) { select, button, input { font: inherit } .stack td { display: block; padding: 0 } .stack td:last-child { margin-bottom: .6em } .cards tr:first-child { display: none } .cards tr { display: block; position: relative; padding: .6em 0 } .cards td { display: inline-block; padding: 0 .75em 0 0 } .cards td:empty { display: none } .cards td:first-child, .channels td:nth-child(2), .blocks td:last-child { display: block; margin-bottom: .2em } .blocks td:first-child { display: block; margin-bottom: .4em } .blocks .thumb { width: 72px; height: 72px } .filter select, .filter input[type=search] { flex-basis: 100% } .blocks td:nth-child(2) { display: block; max-width: none; width: auto; margin-bottom: .2em } .cards, .cards tbody { display: block } .title div { display: block } .title span { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical } .blocks td[data-label=Connected] { display: block } .blocks td.reason { display: block; margin-bottom: .2em; font-size: smaller; color: GrayText; overflow-wrap: anywhere } .blocks td form { display: inline } td[data-label]::before { content: attr(data-label) ' '; color: GrayText } td[data-unit]:not(:empty)::after { content: ' ' attr(data-unit) } td.finding::after { content: none !important } }</style>${body}${footer}${body.includes('id="live"') ? LIVE : ''}`;
+  const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="${THEMES[ctx.theme]}"><title>${esc(title === 'Arena Wayback' ? title : `${title} | Arena Wayback`)}</title><script type="speculationrules">{"prefetch":[{"where":{"and":[{"href_matches":"/*"},{"not":{"href_matches":"/logout"}},{"not":{"href_matches":"/login"}}]},"eagerness":"moderate"}]}</script><style>body { max-width: 800px; margin: 1em auto; padding: 0 8px; font-family: system-ui, sans-serif; font-size: 1.125em; line-height: 1.5 } table { border-spacing: 0 } td, th { padding: .25em 1em .25em 0 } .wide { overflow-x: auto } select, button, input { font-family: inherit } .saved { color: light-dark(#1a7f37, #3fb950) } .failed { color: light-dark(#cf222e, #f85149) } .pending { color: light-dark(#9a6700, #d29922) } td[data-unit] { white-space: nowrap } .thumb { display: block; width: 28px; height: 28px; object-fit: cover; box-sizing: border-box } img.thumb { background: light-dark(#ddd, #444) } div.thumb { border: 1px solid GrayText } .reason { display: none } .blocks { width: 100% } .title { width: 100%; max-width: 0 } .title div { display: flex; gap: .5em; align-items: baseline } .title span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap } .meta { font-size: smaller; color: GrayText } code { font-family: ui-monospace, monospace } .filter { display: flex; flex-wrap: wrap; gap: .5em } @media (max-width: 600px) { select, button, input { font: inherit } .stack td { display: block; padding: 0 } .stack td:last-child { margin-bottom: .6em } .cards tr:first-child { display: none } .cards tr { display: block; position: relative; padding: .6em 0 } .cards td { display: inline-block; padding: 0 .75em 0 0 } .cards td:empty { display: none } .cards td:first-child, .channels td:nth-child(2), .blocks td:last-child { display: block; margin-bottom: .2em } .blocks td:first-child { display: block; margin-bottom: .4em } .blocks .thumb { width: 72px; height: 72px } .filter select, .filter input[type=search] { flex-basis: 100% } .blocks td:nth-child(2) { display: block; max-width: none; width: auto; margin-bottom: .2em } .cards, .cards tbody { display: block } .title div { display: block } .title span { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical } .blocks td[data-label=Connected] { display: block } .blocks td.reason { display: block; margin-bottom: .2em; font-size: smaller; color: GrayText; overflow-wrap: anywhere } .blocks td form { display: inline } td[data-label]::before { content: attr(data-label) ' '; color: GrayText } td[data-unit]:not(:empty)::after { content: ' ' attr(data-unit) } td.finding::after { content: none !important } }</style>${body}${footer}${body.includes('id="live"') ? LIVE : ''}`;
   return new Response(html, { status, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
 }
 
@@ -75,7 +85,8 @@ function redirect(to, cookies = []) {
 }
 
 // Same header on every page so nothing moves between them; the current page is plain text.
-const header = (active, links = []) => `<p><b>Arena Wayback</b><p>${links.map(([label, href]) => (label === active ? esc(label) : `<a href="${href}">${esc(label)}</a>`)).join(' ')}`;
+const nav = (me) => [['Configuration', '/'], ['Blocks', `/${esc(me)}`], ['About', '/about']];
+const header = (active, links = []) => `<p><b>Arena Wayback</b><p>${links.map(([label, href]) => (label === active ? esc(label) : `<a href="${href}">${esc(label)}</a>`)).join('<br>')}`;
 
 const notFound = (ctx) => page(ctx, 'Not found', '<p>Not found.', 404);
 
@@ -116,6 +127,7 @@ export default {
       const to = url.searchParams.get('to') || `/${me}`;
       return redirect(/^\/(?!\/)/.test(to) ? to : `/${me}`);
     }
+    if (a === 'about') return me ? page(ctx, 'About', `${header('About', nav(me))}${meta(ctx)}${ABOUT}`) : redirect('/');
     if (a === 'counts') return me ? Response.json(await stub(me).progress()) : notFound(ctx);
     if (req.method !== 'GET') return notFound(ctx);
     return b ? notFound(ctx) : userPage(a, stub(a), url, me === a, ctx);
@@ -182,9 +194,8 @@ async function settings(me, s, url, ctx) {
   return page(
     ctx,
     'Configuration',
-    `${header('Configuration', [['Configuration', '/'], ['Blocks', `/${esc(me)}`]])}${live(v.wait, '/counts', v.quota)}
+    `${header('Configuration', nav(me))}${meta(ctx, v.wait, '/counts', v.quota)}
 ${paused}${error ? `<p><strong>${esc(error)}</strong>` : ''}${url.searchParams.has('saved') ? '<p><strong>Saved.</strong>' : ''}
-${ABOUT}
 <h3>Settings</h3>${channels}
 <h3>Wayback Machine</h3>${keys}
 <h3>Delete data</h3>
@@ -228,6 +239,6 @@ async function userPage(user, s, url, mine, ctx) {
   return page(
     ctx,
     mine ? 'Blocks' : `${user}'s blocks`,
-    `${header('Blocks', mine ? [['Configuration', '/'], ['Blocks', '']] : [['Blocks', '']])}${live(v.wait, '', mine && v.quota)}<form class="filter"><select name="channel">${options}</select> <input type="search" name="q" value="${esc(term)}" placeholder="Title, URL or block ID"> <label><input type="checkbox" name="failed"${failed ? ' checked' : ''}> Failed only</label> <button>Search</button></form><br><div class="wide"><table class="blocks cards"><tr><th><th align="left">Block<th align="left">Status<th align="left">Snapshot<th align="left">Connected${rows}</table><p>${v.rows.length ? nav : term || failed ? 'No blocks match.' : ''}</div>`,
+    `${header('Blocks', mine ? nav(user) : [['Blocks', ''], ['About', '/about']])}${meta(ctx, v.wait, '', mine && v.quota)}<form class="filter"><select name="channel">${options}</select> <input type="search" name="q" value="${esc(term)}" placeholder="Title, URL or block ID"> <label><input type="checkbox" name="failed"${failed ? ' checked' : ''}> Failed only</label> <button>Search</button></form><br><div class="wide"><table class="blocks cards"><tr><th><th align="left">Block<th align="left">Status<th align="left">Snapshot<th align="left">Connected${rows}</table><p>${v.rows.length ? nav : term || failed ? 'No blocks match.' : ''}</div>`,
   );
 }

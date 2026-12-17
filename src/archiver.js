@@ -254,11 +254,11 @@ export class Archiver extends DurableObject {
     )[0].n;
     return { channels, rows: rows.slice(0, 50), more: rows.length > 50, total, quota: this.quota(), wait: await this.wait() };
   }
-  // Milliseconds until the page should check again: at once during a run (the check
-  // then waits for the run to end), else at the next run; 0 when no channel is preserving.
+  // Milliseconds until the page should check again: 1 during a run (the check then
+  // waits for the run to end), else until the next run; 0 when no channel is preserving.
   async wait() {
     if (!this.rows('SELECT count(*) n FROM channels')[0].n) return 0;
-    if (this.running) return 1000;
+    if (this.running) return 1;
     const at = (await this.ctx.storage.getAlarm()) ?? Date.now() + MIN;
     return Math.max(at - Date.now(), 1000);
   }
