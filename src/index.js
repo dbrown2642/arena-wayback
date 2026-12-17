@@ -85,7 +85,7 @@ function redirect(to, cookies = []) {
 }
 
 // Same header on every page so nothing moves between them; the current page is plain text.
-const nav = (me) => [['Configuration', '/'], ['Blocks', `/${esc(me)}`], ['About', '/about']];
+const nav = (me) => [['Configuration', '/'], ['Blocks', `/blocks/${esc(me)}`], ['About', '/about']];
 const header = (active, links = []) => `<p><b>Arena Wayback</b><p>${links.map(([label, href]) => (label === active ? esc(label) : `<a href="${href}">${esc(label)}</a>`)).join('<br>')}`;
 
 const notFound = (ctx) => page(ctx, 'Not found', '<p>Not found.', 404);
@@ -124,13 +124,15 @@ export default {
     if (a === 'logout') return redirect('/', [setCookie('s', '', 0)]);
     if (a === 'retry' && req.method === 'POST' && me) {
       await stub(me).retryBlock(Number((await req.formData()).get('id')));
-      const to = url.searchParams.get('to') || `/${me}`;
-      return redirect(/^\/(?!\/)/.test(to) ? to : `/${me}`);
+      const to = url.searchParams.get('to') || `/blocks/${me}`;
+      return redirect(/^\/(?!\/)/.test(to) ? to : `/blocks/${me}`);
     }
     if (a === 'about') return me ? page(ctx, 'About', `${header('About', nav(me))}${meta(ctx)}${ABOUT}`) : redirect('/');
     if (a === 'counts') return me ? Response.json(await stub(me).progress()) : notFound(ctx);
     if (req.method !== 'GET') return notFound(ctx);
-    return b ? notFound(ctx) : userPage(a, stub(a), url, me === a, ctx);
+    if (a === 'blocks' && b) return userPage(b, stub(b), url, me === b, ctx);
+    // Blocks pages used to live at /username.
+    return b ? notFound(ctx) : redirect(`/blocks/${encodeURIComponent(a)}${url.search}`);
   },
 };
 
