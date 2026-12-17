@@ -2,7 +2,7 @@
 
 A link block on Are.na stores the page's URL. If that page goes offline or changes, what was collected is lost.
 
-This tool saves the source URL of each block in the selected channels to the [Wayback Machine](https://web.archive.org/), then adds these fields to the block's connection in that channel:
+This tool watches the selected channels and saves the source URL of each block to the [Wayback Machine](https://web.archive.org/), then adds these fields to the block's connection in that channel:
 
 - `wayback_status`: `saved` or `failed`
 - `wayback_url`: the snapshot

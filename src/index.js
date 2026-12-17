@@ -10,7 +10,7 @@ const THEMES = { Auto: 'light dark', Light: 'light', Dark: 'dark' };
 
 // Refreshes the counts or the blocks table just after each background run.
 const ABOUT = `<p>A link block on Are.na stores the page's URL. If that page goes offline or changes, what was collected is lost.
-<p>This tool saves the source URL of each block in the selected channels to the <a href="https://web.archive.org/">Wayback Machine</a>, then adds these fields to the block's connection in that channel:
+<p>This tool watches the selected channels and saves the source URL of each block to the <a href="https://web.archive.org/">Wayback Machine</a>, then adds these fields to the block's connection in that channel:
 <ul><li><code>wayback_status</code>: <code>saved</code> or <code>failed</code>
 <li><code>wayback_url</code>: the snapshot
 <li><code>wayback_at</code>: when the snapshot was taken
