@@ -42,6 +42,12 @@ export class Archiver extends DurableObject {
         sql.exec(`ALTER TABLE ${t} ADD COLUMN ${col}`);
       } catch {}
     }
+    // Once: check every failed block again with the rules in fail().
+    if (!this.get('rechecked')) {
+      sql.exec("INSERT OR IGNORE INTO jobs (connection_id, channel_id, block_id, title, url, connected_at, thumb, state) SELECT connection_id, channel_id, block_id, title, url, connected_at, thumb, 'queued' FROM results WHERE status = 'failed'");
+      sql.exec("DELETE FROM results WHERE status = 'failed'");
+      this.set('rechecked', 1);
+    }
     // A retry waits at most 10 minutes.
     sql.exec("UPDATE jobs SET next_at = min(next_at, ?) WHERE state = 'queued'", Date.now() + 10 * MIN);
   }
@@ -402,7 +408,8 @@ export class Archiver extends DurableObject {
       const s = await this.wayback(b, `${WAYBACK}/save/status/${j.spn_job}`);
       if (s.status === 'success') this.settle(j, 'saved', `${WAYBACK}/web/${s.timestamp}/${s.original_url}`, iso(s.timestamp));
       else if (s.status === 'error' && ACCOUNT_ERROR.test(`${s.status_ext} ${s.message}`)) this.backoff(j, s);
-      else if (s.status === 'error' || Date.now() - j.next_at > 60 * MIN) this.retry(j, s.message || s.status_ext || 'timed out');
+      else if (s.status === 'error') await this.fail(b, j, s);
+      else if (Date.now() - j.next_at > 60 * MIN) this.retry(j, 'timed out');
     }
     // New blocks first; existing ones only while today's limit lasts.
     const queued = this.rows("SELECT * FROM jobs WHERE state = 'queued' AND next_at <= ? AND (existing = 0 OR attempts > 0 OR ?) ORDER BY existing, connected_at LIMIT 10", Date.now(), this.left() > 0 ? 1 : 0);
@@ -416,7 +423,7 @@ export class Archiver extends DurableObject {
         if (this.left() <= 0) continue;
         this.useExisting();
       }
-      if (this.get('older') === 'original' && Date.parse(j.created_at) < Date.now() - DAY) {
+      if (this.get('older') === 'original' && j.created_at && Date.parse(j.created_at) < Date.now() - DAY) {
         const hit = await this.closest(b, j);
         if (hit) {
           this.settle(j, 'saved', hit.url, hit.at);
@@ -435,18 +442,42 @@ export class Archiver extends DurableObject {
         return;
       } else {
         this.rows('UPDATE jobs SET attempts = attempts + 1 WHERE connection_id = ?', j.connection_id);
-        this.retry({ ...j, attempts: j.attempts + 1 }, s.message || 'submit failed');
+        await this.fail(b, { ...j, attempts: j.attempts + 1 }, s);
       }
     }
   }
 
   // Snapshot closest to when the block was first saved, if within 30 days of it.
   async closest(b, j) {
-    const ts = j.created_at.replace(/\D/g, '').slice(0, 14);
-    const res = await this.call(b, 'ia', `https://archive.org/wayback/available?url=${encodeURIComponent(j.url)}&timestamp=${ts}`, { headers: { 'User-Agent': UA } });
+    const hit = await this.snapshot(b, j.url, j.created_at.replace(/\D/g, '').slice(0, 14));
+    return hit && Math.abs(Date.parse(hit.at) - Date.parse(j.created_at)) <= 30 * DAY ? hit : null;
+  }
+
+  // An existing snapshot: the one closest to ts, or the latest.
+  async snapshot(b, url, ts = '') {
+    const res = await this.call(b, 'ia', `https://archive.org/wayback/available?url=${encodeURIComponent(url)}${ts && `&timestamp=${ts}`}`, { headers: { 'User-Agent': UA } });
     const c = (await res.json().catch(() => null))?.archived_snapshots?.closest;
-    if (!c?.available || c.status !== '200' || Math.abs(Date.parse(iso(c.timestamp)) - Date.parse(j.created_at)) > 30 * DAY) return null;
-    return { url: c.url.replace(/^http:/, 'https:'), at: iso(c.timestamp) };
+    return c?.available && c.status === '200' ? { url: c.url.replace(/^http:/, 'https:'), at: iso(c.timestamp) } : null;
+  }
+
+  // Known archive.org refusals: a recent copy counts as saved, a host's daily limit waits
+  // for tomorrow, and a site archive.org won't capture falls back to an older snapshot.
+  async fail(b, j, s) {
+    const text = `${s.status_ext ?? ''} ${s.message ?? ''}`;
+    if (/same snapshot had been made/i.test(text)) {
+      const hit = await this.snapshot(b, j.url);
+      if (hit) return this.settle(j, 'saved', hit.url, hit.at);
+    }
+    if (/times today/i.test(text)) {
+      this.rows("UPDATE jobs SET state = 'queued', attempts = ?, next_at = ? WHERE connection_id = ?", j.attempts - 1, new Date().setUTCHours(24, 0, 0, 0), j.connection_id);
+      return;
+    }
+    const reason = /archiving this site|blocked-url/i.test(text) ? "archive.org doesn't capture this site." : /blocks access|no-access/i.test(text) ? 'The site blocked archive.org.' : null;
+    if (reason) {
+      const hit = await this.snapshot(b, j.url);
+      return hit ? this.settle(j, 'saved', hit.url, hit.at) : this.settle(j, 'failed', null, null, reason);
+    }
+    this.retry(j, s.message || s.status_ext || 'submit failed');
   }
 
   // Requeue without using up an attempt; wait until tomorrow (UTC) for daily limits, else 10 minutes.

@@ -9,14 +9,17 @@ const setCookie = (name, value, maxAge) => `${name}=${value}; Path=/; HttpOnly; 
 const THEMES = { Auto: 'light dark', Light: 'light', Dark: 'dark' };
 
 // Refreshes the counts or the blocks table just after each background run.
-const ABOUT = `<p>Saves the source URL of each block in the selected channels to the <a href="https://web.archive.org/">Wayback Machine</a>, then adds these fields to the block's connection in that channel:
+const ABOUT = `<p>Saves the source URL of each block in the selected channels to the <a href="https://web.archive.org/">Wayback Machine</a>.
+<details><summary>Details</summary>
+<p>Adds these fields to the block's connection in that channel:
 <ul><li><code>wayback_status</code>: <code>saved</code> or <code>failed</code>
 <li><code>wayback_url</code>: the snapshot
 <li><code>wayback_at</code>: when the snapshot was taken
 <li><code>wayback_source</code>: the URL that was saved
 <li><code>wayback_error</code>: why it failed, if it did</ul>
 <p><a href="https://www.are.na/developers/explore/connection/getConnection" target="_blank">Connection metadata</a> isn't shown on the Are.na website but is accessible through the API.
-<p>Private channels are not archived or stored. This tool stores your settings, your Are.na token and archive.org keys in encrypted form, and a record of each preserved block. You can delete all of it at any time from the bottom of the Configuration page. The source code is on <a href="https://github.com/dbrown2642/arena-wayback" target="_blank">GitHub</a>.`;
+<p>Private channels are not archived or stored. This tool stores your settings, your Are.na token and archive.org keys in encrypted form, and a record of each preserved block. You can delete all of it at any time from the bottom of the Configuration page. The source code is on <a href="https://github.com/dbrown2642/arena-wayback" target="_blank">GitHub</a>.
+</details>`;
 
 const LIVE = `<script>
 const live = document.getElementById('live');
