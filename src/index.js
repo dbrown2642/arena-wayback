@@ -27,19 +27,15 @@ const ABOUT = `<p>A link block on Are.na stores the page's URL. If that page goe
 <p>You can delete all of it from the bottom of the Configuration page. Private channels are not watched or stored.
 <p>This copy runs on Cloudflare's free plan. The source code is on <a href="https://github.com/dbrown2642/arena-wayback" target="_blank">GitHub</a>, and anyone can run their own copy the same way.`;
 
-// After each background run, fetches the page again (?live waits for a run in progress) and
+// After each background run, and every 3 seconds during one, fetches the page again and
 // swaps in the elements marked data-live, so open dropdowns and typed text are left alone.
 const LIVE = `<script>
 const at = (ms) => new Date(Date.now() + ms).toLocaleTimeString();
-let last;
-const running = () => (document.getElementById('live').textContent = \`Refreshed \${last} (next after the current run)\`);
 const show = () => {
   const live = document.getElementById('live');
   if (!live) return 0;
   const wait = Number(live.dataset.wait);
-  last = at(0);
-  if (wait === 1) running();
-  else live.textContent = \`Refreshed \${last}\${wait ? \` (next \${at(wait + 2000)})\` : ''}\`;
+  live.textContent = \`As of \${at(0)} (refreshes \${at(wait + 2000)})\`;
   const q = document.getElementById('quota');
   const { used, limit, resume } = live.dataset;
   if (q) q.textContent = used ? \`\${used}/\${limit} existing blocks synced today\${+resume ? \` (resumes \${new Date(+resume).toLocaleTimeString()})\` : ''}\` : '';
@@ -49,7 +45,6 @@ const update = async () => {
   if (document.hidden) return document.addEventListener('visibilitychange', update, { once: true });
   const u = new URL(location.href);
   u.searchParams.set('live', '');
-  const slow = setTimeout(running, 1000);
   let doc;
   try {
     const res = await fetch(u, { redirect: 'error' });
@@ -59,8 +54,6 @@ const update = async () => {
     if (doc.title !== document.title) throw new Error();
   } catch {
     return setTimeout(update, 60000);
-  } finally {
-    clearTimeout(slow);
   }
   // Errors left open stay open.
   const open = [...document.querySelectorAll('details[open]')].map((d) => d.id);
@@ -145,7 +138,7 @@ export default {
     if (req.method !== 'GET') return notFound(ctx);
     if (a === 'about') {
       if (!me) return redirect('/');
-      const v = await stub(me).status(url.searchParams.has('live'));
+      const v = await stub(me).status();
       return page(ctx, 'About', `${header('About', nav(me), meta(ctx, v.wait, v.quota))}${ABOUT}`);
     }
     if (a === 'blocks' && b) return userPage(b, stub(b), url, me === b, ctx);
@@ -245,7 +238,7 @@ async function userPage(user, s, url, mine, ctx) {
   const ch = url.searchParams.get('channel') ?? '';
   const term = (url.searchParams.get('q') ?? '').trim();
   const status = ['saved', 'failed', 'pending'].find((x) => x === url.searchParams.get('status')) ?? '';
-  const v = await s.publicBlocks(ch, n, term, url.searchParams.has('live'), status);
+  const v = await s.publicBlocks(ch, n, term, status);
   if (!v) return notFound(ctx);
   const rows = v.rows
     .map((r) => `<tr><td>${r.thumb ? `<img class="thumb" src="${esc(r.thumb)}" alt="" loading="lazy">` : '<div class="thumb"></div>'}<td class="title"><div><span>${esc(r.title || 'Untitled')}</span>${isHttp(r.url) ? ` <a href="${esc(r.url)}" target="_blank">source</a>` : ''}</div><td class="${esc(r.status)}">${r.status === 'failed' ? `<details id="why-${r.connection_id}"><summary>failed</summary></details>` : esc(r.status)}<td nowrap${r.status === 'saved' ? ' data-label="Snapshot"' : ''}>${r.status === 'saved' && r.wayback_url ? link(r.wayback_url, r.wayback_at?.slice(0, 10) ?? 'Wayback') : r.status === 'failed' && mine ? `<form method="post" action="/retry?${new URLSearchParams({ to: url.pathname + url.search })}"><input type="hidden" name="id" value="${r.connection_id}"><button>Retry</button></form>` : ''}<td nowrap data-label="Connected">${link(`https://www.are.na/block/${r.block_id}`, r.connected_at?.slice(0, 10) ?? '')}${r.status === 'failed' ? `<tr class="why"><td><td colspan="4">${esc(r.error ?? '')}` : ''}`)

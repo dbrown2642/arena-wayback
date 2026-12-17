@@ -165,9 +165,8 @@ export class Archiver extends DurableObject {
     }
     return this.rows('SELECT * FROM owned ORDER BY updated_at DESC');
   }
-  // follow: a live update, which waits for a run in progress and uses the cached channel list.
+  // follow: a live update, which uses the cached channel list.
   async settingsView(all, follow = false) {
-    if (follow && this.running) await this.done;
     let owned = [];
     let error = null;
     try {
@@ -239,8 +238,7 @@ export class Archiver extends DurableObject {
   // RPC: public pages
 
   // q matches a block's title or source URL, or its ID (also taken from an Are.na block URL).
-  async publicBlocks(slug, page, q = '', follow = false, status = '') {
-    if (follow && this.running) await this.done;
+  async publicBlocks(slug, page, q = '', status = '') {
     if (!this.ready()) return null;
     const channels = this.rows('SELECT id, slug, title FROM channels ORDER BY title');
     const id = channels.find((c) => c.slug === slug)?.id ?? null;
@@ -251,17 +249,16 @@ export class Archiver extends DurableObject {
     const total = this.rows(`SELECT count(*) n FROM blocks ${where}`, ...terms)[0].n;
     return { channels, rows, more: page * 50 < total, total, quota: this.quota(), wait: await this.wait() };
   }
-  // Milliseconds until the page should check again: 1 during a run (the check then
-  // waits for the run to end), else until the next run; 0 when no channel is preserving.
+  // Milliseconds until the page should check again (the page adds 2 seconds): 1 second
+  // during a run, else until the next run; 0 when no channel is preserving.
   async wait() {
     if (!this.rows('SELECT count(*) n FROM channels')[0].n) return 0;
-    if (this.running) return 1;
+    if (this.running) return 1000;
     const at = await this.ctx.storage.getAlarm();
     return at ? Math.max(at - Date.now(), 1000) : 0;
   }
   // The status lines alone, for pages without counts or blocks.
-  async status(follow = false) {
-    if (follow && this.running) await this.done;
+  async status() {
     return { wait: await this.wait(), quota: this.quota() };
   }
 
