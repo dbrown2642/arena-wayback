@@ -10,7 +10,15 @@ This tool watches the selected channels and saves the source URL of each block t
 - `wayback_source`: the URL that was saved
 - `wayback_error`: why it failed, if it did
 
-[Connection metadata](https://www.are.na/developers/explore/connection/getConnection) isn't shown on the Are.na website but is accessible through the API. Private channels are not archived or stored.
+[Connection metadata](https://www.are.na/developers/explore/connection/getConnection) isn't shown on the Are.na website but is accessible through the API.
+
+This tool stores:
+
+- your settings
+- your Are.na token and archive.org keys, encrypted
+- a record of each preserved block
+
+You can delete all of it from the bottom of the Configuration page. Private channels are not watched or stored.
 
 Each user adds their own archive.org keys, so captures go through their own archive.org account.
 
