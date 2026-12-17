@@ -4,7 +4,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(
 const isHttp = (url) => /^https?:\/\//i.test(url ?? '');
 const link = (url, text) => (isHttp(url) ? `<a href="${esc(url)}" target="_blank">${esc(text)}</a>` : esc(text));
 // A path on this site, else the fallback.
-const safePath = (to, fallback) => (/^\/(?!\/)/.test(to ?? '') ? to : fallback);
+const safePath = (to, fallback) => (/^\/(?!\/)/.test(to ?? '') && !to.includes('\\') ? to : fallback);
 const select = (name, current, opts) => `<select name="${name}">${opts.map(([value, label]) => `<option value="${esc(value)}"${value === current ? ' selected' : ''}>${esc(label)}`).join('')}</select>`;
 const cookie = (req, name) => req.headers.get('Cookie')?.match(new RegExp(`(?:^|; )${name}=([^;]*)`))?.[1];
 const setCookie = (name, value, maxAge) => `${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
@@ -24,7 +24,7 @@ const ABOUT = `<p>A link block on Are.na stores the page's URL. If that page goe
 <ul><li>your settings
 <li>your Are.na token and archive.org keys, encrypted
 <li>a record of each preserved block</ul>
-<p>You can delete all of it from the bottom of the Configuration page. Private channels are not watched or stored.
+<p>You can delete all of it from the bottom of the Configuration page. Private channels are excluded from archiving. The channel list caches only their IDs, visibility and update times. Previously watched channels are removed when the next check detects they are private. Public records are hidden while Are.na authentication is paused.
 <p>This copy runs on Cloudflare's free plan. The source code is on <a href="https://github.com/dbrown2642/arena-wayback" target="_blank">GitHub</a>, and anyone can run their own copy the same way.`;
 
 // After each background run, fetches the page again (?live waits for a run in progress) and
@@ -42,7 +42,7 @@ const show = () => {
   else live.textContent = \`Updated \${last}\${wait ? \` (next \${at(wait + 2000)})\` : ''}\`;
   const q = document.getElementById('quota');
   const { used, limit, resume } = live.dataset;
-  if (q) q.textContent = used ? \`\${used}/\${limit} existing blocks synced today\${+resume ? \` (resumes \${new Date(+resume).toLocaleTimeString()})\` : ''}\` : '';
+  if (q) q.textContent = used ? \`\${used}/\${limit} existing blocks counted today\${+resume ? \` (resumes \${new Date(+resume).toLocaleTimeString()})\` : ''}\` : '';
   return wait;
 };
 const update = async () => {
@@ -52,12 +52,17 @@ const update = async () => {
   const slow = setTimeout(running, 1000);
   let doc;
   try {
-    doc = new DOMParser().parseFromString(await (await fetch(u)).text(), 'text/html');
+    const res = await fetch(u, { redirect: 'error' });
+    if (!res.ok) throw new Error();
+    doc = new DOMParser().parseFromString(await res.text(), 'text/html');
+    if (!doc.querySelector('header') || (document.getElementById('blocks') && !doc.getElementById('blocks')) ||
+        (document.querySelector('.who button') && !doc.querySelector('.who button'))) throw new Error();
   } catch {
     return setTimeout(update, 60000);
   } finally {
     clearTimeout(slow);
   }
+  if (!doc.getElementById('live')) document.getElementById('quota')?.remove();
   for (const el of document.querySelectorAll('[data-live]')) {
     const n = doc.getElementById(el.id);
     n ? el.replaceWith(n) : el.remove();
@@ -90,7 +95,7 @@ function redirect(to, cookies = []) {
 // Signed out, Configuration and Blocks stay in place as placeholder links (no href).
 const nav = (me) => (me ? [['Configuration', '/'], ['Blocks', `/blocks/${encodeURIComponent(me)}`], ['About', '/about']] : [['Configuration'], ['Blocks'], ['About', '/']]);
 // The top of every page: title, nav, then whatever follows (status lines, sign-in link).
-const header = (active, links = [], rest = '') => `<header><p><b>Are.na Wayback</b>${links.length ? `<nav>${links.map(([label, href]) => (label === active ? `<span aria-current="page">${esc(label)}</span>` : `<a${href == null ? '' : ` href="${href}"`}>${esc(label)}</a>`)).join('')}</nav>` : ''}${rest}</header>`;
+const header = (active, links, rest = '') => `<header><p><b>Are.na Wayback</b><nav>${links.map(([label, href]) => (label === active ? `<span aria-current="page">${esc(label)}</span>` : `<a${href == null ? '' : ` href="${href}"`}>${esc(label)}</a>`)).join('')}</nav>${rest}</header>`;
 
 const notFound = (ctx) => page(ctx, 'Not found', '<p>Not found.', 404);
 
@@ -101,8 +106,9 @@ async function sign(env, value) {
 }
 
 async function session(req, env) {
-  const [slug, sig] = (cookie(req, 's') ?? '').split('.');
-  return slug && sig === (await sign(env, slug)) ? slug : null;
+  const [id, slug, sig] = (cookie(req, 's') ?? '').split('.');
+  if (!id || !slug || sig !== await sign(env, id + '.' + slug)) return null;
+  return await env.ARCHIVER.get(env.ARCHIVER.idFromName(slug)).owns(id) ? slug : null;
 }
 
 export default {
@@ -159,7 +165,7 @@ function login(url, env) {
 async function callback(req, url, env, stub, ctx) {
   const failed = page(ctx, 'Sign-in failed', '<p>Sign-in failed. <a href="/login">Try again</a>.', 400);
   const code = url.searchParams.get('code');
-  if (!code || url.searchParams.get('state') !== cookie(req, 'state')) return failed;
+  if (!code || !cookie(req, 'state') || url.searchParams.get('state') !== cookie(req, 'state')) return failed;
   const body = new URLSearchParams({ grant_type: 'authorization_code', client_id: env.ARENA_CLIENT_ID, client_secret: env.ARENA_CLIENT_SECRET, code, redirect_uri: `${url.origin}/auth/callback` });
   const token = (await fetch('https://api.are.na/v3/oauth/token', { method: 'POST', body }).then((r) => r.json()).catch(() => null))?.access_token;
   if (!token) return failed;
@@ -169,8 +175,9 @@ async function callback(req, url, env, stub, ctx) {
   if (env.ALLOWED_USER_IDS && !env.ALLOWED_USER_IDS.split(',').map((s) => s.trim()).includes(String(user.id))) {
     return page(ctx, 'Not open yet', '<p>arena-wayback is not open to new users yet.', 403);
   }
-  await stub(user.slug).login({ id: user.id }, token);
-  return redirect('/', [setCookie('s', `${user.slug}.${await sign(env, user.slug)}`, 30 * 86400), setCookie('state', '', 0)]);
+  if (!await stub(user.slug).login(user, token)) return page(ctx, 'Sign-in failed', '<p>This handle belongs to another stored account.', 409);
+  const identity = user.id + '.' + user.slug;
+  return redirect('/', [setCookie('s', `${identity}.${await sign(env, identity)}`, 30 * 86400), setCookie('state', '', 0)]);
 }
 
 async function settings(me, s, url, ctx) {
@@ -233,7 +240,8 @@ async function saveSettings(req, s) {
 }
 
 async function userPage(user, s, url, mine, ctx) {
-  const n = Math.max(1, Number(url.searchParams.get('page')) || 1);
+  const n = Number(url.searchParams.get('page') ?? 1);
+  if (!Number.isSafeInteger(n) || n < 1 || !Number.isSafeInteger(n * 50)) return notFound(ctx);
   const ch = url.searchParams.get('channel') ?? '';
   const term = (url.searchParams.get('q') ?? '').trim();
   const failed = url.searchParams.has('failed');
