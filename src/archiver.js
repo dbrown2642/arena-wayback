@@ -37,22 +37,8 @@ export class Archiver extends DurableObject {
     // state: queued, submitted, write (result waiting to be written to Are.na), done.
     // existing: an existing block that still needs a place in today's limit.
     sql.exec('CREATE TABLE IF NOT EXISTS blocks (connection_id INTEGER PRIMARY KEY, channel_id INTEGER, block_id INTEGER, title TEXT, url TEXT, thumb TEXT, created_at TEXT, connected_at TEXT, existing INTEGER DEFAULT 0, state TEXT, spn_job TEXT, attempts INTEGER DEFAULT 0, next_at INTEGER DEFAULT 0, status TEXT, wayback_url TEXT, wayback_at TEXT, error TEXT)');
-    if (this.rows("SELECT 1 FROM sqlite_master WHERE name = 'jobs'").length) this.ctx.storage.transactionSync(() => this.migrate());
     // existing: includes existing blocks. backfill_page: next page of existing blocks to find, NULL when done.
     sql.exec('CREATE TABLE IF NOT EXISTS channels (id INTEGER PRIMARY KEY, slug TEXT, title TEXT, existing INTEGER, backfill_page INTEGER, watermark TEXT, checked_at TEXT)');
-  }
-
-  // Once: moves the old jobs and results tables into blocks, and the old backfill number into two fields.
-  migrate() {
-    const sql = this.ctx.storage.sql;
-    sql.exec("INSERT INTO blocks (connection_id, channel_id, block_id, title, url, thumb, connected_at, state, status, wayback_url, wayback_at, error) SELECT connection_id, channel_id, block_id, title, url, thumb, connected_at, 'done', status, wayback_url, wayback_at, error FROM results");
-    sql.exec("INSERT OR REPLACE INTO blocks (connection_id, channel_id, block_id, title, url, thumb, created_at, connected_at, existing, state, spn_job, attempts, next_at, status, wayback_url, wayback_at, error) SELECT connection_id, channel_id, block_id, title, url, thumb, created_at, connected_at, existing AND attempts = 0, state, spn_job, min(max(attempts - (state = 'submitted'), 0), 1), next_at, status, wayback_url, wayback_at, error FROM jobs");
-    sql.exec('CREATE TABLE channels_new (id INTEGER PRIMARY KEY, slug TEXT, title TEXT, existing INTEGER, backfill_page INTEGER, watermark TEXT, checked_at TEXT)');
-    sql.exec('INSERT INTO channels_new SELECT id, slug, title, backfill > 0, CASE WHEN backfill = 1 THEN backfill_page END, watermark, checked_at FROM channels');
-    sql.exec('DROP TABLE channels');
-    sql.exec('ALTER TABLE channels_new RENAME TO channels');
-    for (const t of ['jobs', 'results', 'events']) sql.exec(`DROP TABLE IF EXISTS ${t}`);
-    sql.exec("DELETE FROM kv WHERE k = 'rechecked'");
   }
 
   ready() {
@@ -434,12 +420,13 @@ export class Archiver extends DurableObject {
         }
       }
       if (b.submit >= slots) continue;
-      if (j.existing) this.useExisting(j);
       b.submit++;
       recent.push(Date.now());
       this.set('spn_times', JSON.stringify(recent));
       await this.handle(b, j, await this.wayback(b, `${WAYBACK}/save`, { method: 'POST', body: new URLSearchParams({ url: j.url, if_not_archived_within: '1d' }) }));
+      // An account-level refusal requeues the block without using today's limit.
       if (!this.ok('ia')) return;
+      if (j.existing) this.useExisting(j);
     }
   }
 
