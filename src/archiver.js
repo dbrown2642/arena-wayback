@@ -10,10 +10,10 @@ const CAP = { fetch: 45, submit: 6, write: 25 };
 const DISCOVER = 12;
 const BACKFILL = 20;
 
-// A block's status is NULL until it is saved or failed. Pending is unknown while existing blocks are still being found.
+// A block's status is NULL until it is saved or failed. finding: existing blocks are still being found, so pending will grow.
 const COUNTS = `(SELECT count(*) FROM blocks b WHERE b.channel_id = c.id AND b.status = 'saved') saved,
   (SELECT count(*) FROM blocks b WHERE b.channel_id = c.id AND b.status = 'failed') failed,
-  CASE WHEN c.backfill_page IS NULL THEN (SELECT count(*) FROM blocks b WHERE b.channel_id = c.id AND b.status IS NULL) END pending`;
+  (SELECT count(*) FROM blocks b WHERE b.channel_id = c.id AND b.status IS NULL) pending, c.backfill_page IS NOT NULL finding`;
 
 // Account-level SPN2 errors: back off instead of counting against the block.
 const ACCOUNT_ERROR = /user-session-limit|max-daily-bandwidth|celery|already reached the limit|cannot start capture|captures per day/i;
@@ -182,7 +182,7 @@ export class Archiver extends DurableObject {
       .filter((c) => c.visibility !== 'private')
       .map((c) => {
         const r = on.get(c.id);
-        return { id: c.id, title: c.title, preserve: !r ? 'off' : r.existing ? 'all' : 'new', saved: r?.saved, failed: r?.failed, pending: r?.pending };
+        return { id: c.id, title: c.title, preserve: !r ? 'off' : r.existing ? 'all' : 'new', saved: r?.saved, failed: r?.failed, pending: r?.pending, finding: r?.finding };
       });
     const preserving = channels.filter((c) => c.preserve !== 'off');
     const rest = channels.filter((c) => c.preserve === 'off');
