@@ -129,7 +129,11 @@ export default {
       const to = url.searchParams.get('to') || `/blocks/${me}`;
       return redirect(/^\/(?!\/)/.test(to) ? to : `/blocks/${me}`);
     }
-    if (a === 'about') return me ? page(ctx, 'About', `${header('About', nav(me), meta(ctx))}${ABOUT}`) : redirect('/');
+    if (a === 'about') {
+      if (!me) return redirect('/');
+      const v = await stub(me).status();
+      return page(ctx, 'About', `${header('About', nav(me), meta(ctx, v.wait, '/counts', v.quota))}${ABOUT}`);
+    }
     if (a === 'counts') return me ? Response.json(await stub(me).progress()) : notFound(ctx);
     if (req.method !== 'GET') return notFound(ctx);
     if (a === 'blocks' && b) return userPage(b, stub(b), url, me === b, ctx);

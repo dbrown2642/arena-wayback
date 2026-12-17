@@ -262,6 +262,10 @@ export class Archiver extends DurableObject {
     const at = (await this.ctx.storage.getAlarm()) ?? Date.now() + MIN;
     return Math.max(at - Date.now(), 1000);
   }
+  // The status lines alone, for pages without counts or blocks.
+  async status() {
+    return { wait: await this.wait(), quota: this.quota() };
+  }
   async progress() {
     if (this.running) await this.done;
     const counts = this.rows(`SELECT id, ${COUNTS} FROM channels c`).map((r) => [r.id, [r.saved, r.failed, r.pending]]);
