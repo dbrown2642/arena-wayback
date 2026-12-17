@@ -27,7 +27,7 @@ const ABOUT = `<p>A link block on Are.na stores the page's URL. If that page goe
 <p>You can delete all of it from the bottom of the Configuration page. Private channels are not watched or stored.
 <p>This copy runs on Cloudflare's free plan. The source code is on <a href="https://github.com/dbrown2642/arena-wayback" target="_blank">GitHub</a>, and anyone can run their own copy the same way.`;
 
-// After each background run, and every 3 seconds during one, fetches the page again and
+// After each background run, and every 10 seconds during one, fetches the page again and
 // swaps in the elements marked data-live, so open dropdowns and typed text are left alone.
 const LIVE = `<script>
 const at = (ms) => new Date(Date.now() + ms).toLocaleTimeString();

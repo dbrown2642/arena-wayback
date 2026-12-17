@@ -275,11 +275,11 @@ export class Archiver extends DurableObject {
       : this.rows(`SELECT coalesce(sum(n), 0) n FROM counts ${where.replace('status IS NULL', "status = 'pending'")}`, ...terms)[0].n;
     return { channels, rows, more: page * 50 < total, total, quota: this.quota(), wait: await this.wait() };
   }
-  // Milliseconds until the page should check again (the page adds 2 seconds): 1 second
+  // Milliseconds until the page should check again (the page adds 2 seconds): 8 seconds
   // during a run, else until the next run; 0 when no channel is preserving.
   async wait() {
     if (!this.rows('SELECT 1 FROM channels LIMIT 1').length) return 0;
-    if (this.running) return 1000;
+    if (this.running) return 8000;
     const at = await this.ctx.storage.getAlarm();
     return at ? Math.max(at - Date.now(), 1000) : 0;
   }
