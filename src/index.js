@@ -237,10 +237,10 @@ async function userPage(user, s, url, mine, ctx) {
   const q = (p) => `?${new URLSearchParams({ ...(ch && { channel: ch }), ...(term && { q: term }), ...(failed && { failed: '' }), page: p })}`;
   const first = (n - 1) * 50 + 1;
   const range = v.rows.length && `${first}–${first + v.rows.length - 1} of ${v.total}`;
-  const nav = [n > 1 && `<a href="${q(n - 1)}">Previous</a>`, range, v.more && `<a href="${q(n + 1)}">Next</a>`].filter(Boolean).join(' ');
+  const pager = [n > 1 && `<a href="${q(n - 1)}">Previous</a>`, range, v.more && `<a href="${q(n + 1)}">Next</a>`].filter(Boolean).join(' ');
   return page(
     ctx,
     mine ? 'Blocks' : `${user}'s blocks`,
-    `${header('Blocks', mine ? nav(user) : [['Blocks', ''], ['About', '/about']])}${meta(ctx, v.wait, '', mine && v.quota)}<form class="filter"><select name="channel">${options}</select> <input type="search" name="q" value="${esc(term)}" placeholder="Title, URL or block ID"> <label><input type="checkbox" name="failed"${failed ? ' checked' : ''}> Failed only</label> <button>Search</button></form><br><div class="wide"><table class="blocks cards"><tr><th><th align="left">Block<th align="left">Status<th align="left">Snapshot<th align="left">Connected${rows}</table><p>${v.rows.length ? nav : term || failed ? 'No blocks match.' : ''}</div>`,
+    `${header('Blocks', mine ? nav(user) : [['Blocks', ''], ['About', '/about']])}${meta(ctx, v.wait, '', mine && v.quota)}<form class="filter"><select name="channel">${options}</select> <input type="search" name="q" value="${esc(term)}" placeholder="Title, URL or block ID"> <label><input type="checkbox" name="failed"${failed ? ' checked' : ''}> Failed only</label> <button>Search</button></form><br><div class="wide"><table class="blocks cards"><tr><th><th align="left">Block<th align="left">Status<th align="left">Snapshot<th align="left">Connected${rows}</table><p>${v.rows.length ? pager : term || failed ? 'No blocks match.' : ''}</div>`,
   );
 }
