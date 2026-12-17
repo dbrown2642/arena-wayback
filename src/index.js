@@ -238,7 +238,7 @@ async function saveSettings(req, s) {
 
 async function userPage(user, s, url, mine, ctx) {
   const n = Number(url.searchParams.get('page') ?? 1);
-  if (!Number.isInteger(n) || n < 1 || n > 1e6) return notFound(ctx);
+  if (!Number.isSafeInteger(n) || n < 1 || !Number.isSafeInteger(n * 50)) return notFound(ctx);
   const ch = url.searchParams.get('channel') ?? '';
   const term = (url.searchParams.get('q') ?? '').trim();
   const failed = url.searchParams.has('failed');

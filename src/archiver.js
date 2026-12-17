@@ -300,9 +300,11 @@ export class Archiver extends DurableObject {
     } catch (e) {
       if (!(e instanceof Stop)) throw e;
     }
+    // Captures count only while they can run: keys present and archive.org not paused.
+    const capturing = this.ok('ia') && this.get('ia_keys');
     const due =
-      this.queued('count(*) n')[0].n +
-      this.rows("SELECT count(*) n FROM blocks WHERE state = 'submitted' OR (state = 'write' AND next_at <= ?)", Date.now())[0].n +
+      (capturing ? this.queued('count(*) n')[0].n + this.rows("SELECT count(*) n FROM blocks WHERE state = 'submitted'")[0].n : 0) +
+      this.rows("SELECT count(*) n FROM blocks WHERE state = 'write' AND next_at <= ?", Date.now())[0].n +
       this.rows('SELECT count(*) n FROM channels WHERE backfill_page IS NOT NULL OR looked_at <= ?', Date.now() - 5 * MIN)[0].n;
     console.log(JSON.stringify({ ...b, due, arena_until: this.get('arena_until'), ia_until: this.get('ia_until'), paused: this.get('paused') }));
     return due ? MIN : 5 * MIN;
@@ -455,14 +457,15 @@ export class Archiver extends DurableObject {
     }
   }
 
-  // Any answer from Save Page Now: to a submit (job_id) or to a status check.
+  // Any answer from Save Page Now: to a submit (j queued) or to a status check (j submitted).
+  // Status answers carry job_id too, so a success is checked first.
   async handle(b, j, s) {
     const text = `${s.status_ext ?? ''} ${s.message ?? ''}`;
-    if (s.job_id) this.rows("UPDATE blocks SET state = 'submitted', spn_job = ?, next_at = ? WHERE connection_id = ?", s.job_id, Date.now(), j.connection_id);
-    else if (s.status === 'success') {
+    if (s.status === 'success') {
       if (!s.timestamp || !s.original_url) throw new Stop();
       this.settle(j, 'saved', `${WAYBACK}/web/${s.timestamp}/${s.original_url}`, iso(s.timestamp));
-    } else if (j.state === 'submitted' && s.status !== 'error') {
+    } else if (j.state === 'queued' && s.job_id) this.rows("UPDATE blocks SET state = 'submitted', spn_job = ?, next_at = ? WHERE connection_id = ?", s.job_id, Date.now(), j.connection_id);
+    else if (j.state === 'submitted' && s.status !== 'error') {
       if (Date.now() - j.next_at > 60 * MIN) this.retry(j, 'timed out');
     } else if (ACCOUNT_ERROR.test(text)) this.backoff(j, text);
     else await this.fail(b, j, s, text);
@@ -522,8 +525,7 @@ export class Archiver extends DurableObject {
 
   // Writes results to Are.na; a write Are.na doesn't accept is tried again after RETRY_DELAY.
   async writeBack(b, limit = CAP.write) {
-    for (const j of this.rows("SELECT * FROM blocks WHERE state = 'write' AND next_at <= ? LIMIT 25", Date.now())) {
-      if (b.write >= limit) return;
+    for (const j of this.rows("SELECT * FROM blocks WHERE state = 'write' AND next_at <= ? LIMIT ?", Date.now(), Math.max(limit - b.write, 0))) {
       b.write++;
       const metadata = { wayback_status: j.status, wayback_url: j.wayback_url, wayback_at: j.wayback_at, wayback_source: j.url, wayback_error: j.error };
       const { res } = await this.arena(b, `/connections/${j.connection_id}`, { method: 'PUT', body: JSON.stringify({ metadata }) });
