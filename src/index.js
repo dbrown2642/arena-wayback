@@ -1,14 +1,17 @@
 export { Archiver } from './archiver.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-const link = (url, text) => (/^https?:\/\//i.test(url ?? '') ? `<a href="${esc(url)}" target="_blank">${esc(text)}</a>` : esc(text));
+const isHttp = (url) => /^https?:\/\//i.test(url ?? '');
+const link = (url, text) => (isHttp(url) ? `<a href="${esc(url)}" target="_blank">${esc(text)}</a>` : esc(text));
+// A path on this site, else the fallback.
+const safePath = (to, fallback) => (/^\/(?!\/)/.test(to ?? '') ? to : fallback);
+const select = (name, current, opts) => `<select name="${name}">${opts.map(([value, label]) => `<option value="${esc(value)}"${value === current ? ' selected' : ''}>${esc(label)}`).join('')}</select>`;
 const cookie = (req, name) => req.headers.get('Cookie')?.match(new RegExp(`(?:^|; )${name}=([^;]*)`))?.[1];
 const setCookie = (name, value, maxAge) => `${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
 
 // Follows the device's light or dark setting unless a theme is picked in the footer.
 const THEMES = { Auto: 'light dark', Light: 'light', Dark: 'dark' };
 
-// Refreshes the counts or the blocks table just after each background run.
 const ABOUT = `<p>A link block on Are.na stores the page's URL. If that page goes offline or changes, what was collected is lost.
 <p>This tool watches the selected channels and saves the source URL of each block to the <a href="https://web.archive.org/">Wayback Machine</a>, then adds these fields to the block's connection in that channel:
 <ul><li><code>wayback_status</code>: <code>saved</code> or <code>failed</code>
@@ -24,63 +27,56 @@ const ABOUT = `<p>A link block on Are.na stores the page's URL. If that page goe
 <p>You can delete all of it from the bottom of the Configuration page. Private channels are not watched or stored.
 <p>This copy runs on Cloudflare's free plan. The source code is on <a href="https://github.com/dbrown2642/arena-wayback" target="_blank">GitHub</a>, and anyone can run their own copy the same way.`;
 
+// After each background run, fetches the page again (?live waits for a run in progress) and
+// swaps in the elements marked data-live, so open dropdowns and typed text are left alone.
 const LIVE = `<script>
-const live = document.getElementById('live');
 const at = (ms) => new Date(Date.now() + ms).toLocaleTimeString();
-const running = () => (live.textContent = \`Updated \${last} (next after the current run)\`);
 let last;
-const show = (wait) => {
+const running = () => (document.getElementById('live').textContent = \`Updated \${last} (next after the current run)\`);
+const show = () => {
+  const live = document.getElementById('live');
+  if (!live) return 0;
+  const wait = Number(live.dataset.wait);
   last = at(0);
   if (wait === 1) running();
   else live.textContent = \`Updated \${last}\${wait ? \` (next \${at(wait + 2000)})\` : ''}\`;
   const q = document.getElementById('quota');
   const { used, limit, resume } = live.dataset;
   if (q && used) q.textContent = \`\${used}/\${limit} existing blocks synced today\${+resume ? \` (resumes \${new Date(+resume).toLocaleTimeString()})\` : ''}\`;
-};
-const apply = async () => {
-  if (live.dataset.src) {
-    const r = await (await fetch(live.dataset.src)).json();
-    for (const [id, counts] of Object.entries(r.channels)) {
-      const cells = document.querySelectorAll(\`tr[data-channel="\${id}"] td[data-unit]\`);
-      counts.forEach((n, i) => cells[i] && ((cells[i].textContent = n ?? 'Finding'), cells[i].classList.toggle('finding', n == null)));
-    }
-    if (r.quota) Object.assign(live.dataset, r.quota);
-    return r.wait;
-  }
-  const u = new URL(location.href);
-  u.searchParams.set('live', '');
-  const doc = new DOMParser().parseFromString(await (await fetch(u)).text(), 'text/html');
-  document.querySelector('.wide').replaceWith(doc.querySelector('.wide'));
-  Object.assign(live.dataset, doc.getElementById('live')?.dataset ?? {});
-  return Number(doc.getElementById('live')?.dataset.wait) || 0;
+  return wait;
 };
 const update = async () => {
   if (document.hidden) return document.addEventListener('visibilitychange', update, { once: true });
-  let wait;
+  const u = new URL(location.href);
+  u.searchParams.set('live', '');
   const slow = setTimeout(running, 1000);
+  let doc;
   try {
-    wait = await apply();
+    doc = new DOMParser().parseFromString(await (await fetch(u)).text(), 'text/html');
   } catch {
     return setTimeout(update, 60000);
   } finally {
     clearTimeout(slow);
   }
-  show(wait);
+  for (const el of document.querySelectorAll('[data-live]')) {
+    const n = doc.getElementById(el.id);
+    n ? el.replaceWith(n) : el.remove();
+  }
+  const wait = show();
   if (wait) setTimeout(update, wait + 2000);
 };
-show(Number(live.dataset.wait));
-setTimeout(update, Number(live.dataset.wait) + 2000);
+setTimeout(update, show() + 2000);
 </script>`;
 // Small grey lines under the nav: update times and today's use of the daily limit on the left, the account on the right.
-const meta = (ctx, wait = 0, src = '', quota = null) => {
-  const live = wait ? `<span id="live" data-wait="${wait}"${src ? ` data-src="${src}"` : ''}${quota ? ` data-used="${quota.used}" data-limit="${quota.limit}" data-resume="${quota.resume}"></span><br><span id="quota">` : '>'}</span>` : '';
-  const who = ctx.me ? `<p class="who">Signed in as ${esc(ctx.me)}<br><a href="/logout">Sign out</a>` : '<p class="who"><a href="/login">Sign in with Are.na</a>';
+const meta = (ctx, wait = 0, quota = null) => {
+  const live = wait ? `<span id="live" data-live data-wait="${wait}"${quota ? ` data-used="${quota.used}" data-limit="${quota.limit}" data-resume="${quota.resume}"></span><br><span id="quota">` : '>'}</span>` : '';
+  const who = ctx.me ? `<form class="who" method="post" action="/logout">Signed in as ${esc(ctx.me)}<br><button>Sign out</button></form>` : '<p class="who"><a href="/login">Sign in with Are.na</a>';
   return `<div class="meta">${live && `<p>${live}`}${who}</div>`;
 };
 
 function page(ctx, title, body, status = 200) {
   const footer = `<p><br><form action="/theme" onchange="this.submit()"><small>Theme: ${Object.keys(THEMES).map((t) => `<label><input type="radio" name="theme" value="${t}"${t === ctx.theme ? ' checked' : ''}> ${t}</label>`).join(' ')}<input type="hidden" name="to" value="${esc(ctx.to)}"></small></form>`;
-  const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="${THEMES[ctx.theme]}"><title>${esc(title === 'Are.na Wayback' ? title : `${title} | Are.na Wayback`)}</title><script type="speculationrules">{"prefetch":[{"where":{"and":[{"href_matches":"/*"},{"not":{"href_matches":"/logout"}},{"not":{"href_matches":"/login"}}]},"eagerness":"moderate"}]}</script><style>body { max-width: 800px; margin: 1em auto; padding: 0 8px; font-family: system-ui, sans-serif; font-size: 1.125em; line-height: 1.5 } table { border-spacing: 0 } td, th { padding: .25em 1em .25em 0 } .wide { overflow-x: auto } select, button, input { font-family: inherit } .saved { color: light-dark(#1a7f37, #3fb950) } .failed { color: light-dark(#cf222e, #f85149) } .pending { color: light-dark(#9a6700, #d29922) } td[data-unit] { white-space: nowrap } .thumb { display: block; width: 28px; height: 28px; object-fit: cover; box-sizing: border-box } img.thumb { background: light-dark(#ddd, #444) } div.thumb { border: 1px solid GrayText } .reason { display: none } .blocks { width: 100% } .title { width: 100%; max-width: 0 } .title div { display: flex; gap: .5em; align-items: baseline } .title span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap } .meta { display: flex; justify-content: space-between; gap: 1em; margin: 1em 0; font-size: smaller; color: GrayText } .meta p { margin: 0 } .meta .who { margin-left: auto; text-align: right } header > p:first-child { display: flex; align-items: center; gap: 1em } header > p:first-child::before, header > p:first-child::after { content: ''; flex: 1; border-top: 3px double GrayText } header { border-bottom: 3px double GrayText; margin-bottom: 1em } nav { margin: 1em 0 } nav > * { display: block; padding: .3em 0 } nav > *::before { content: ' '; display: inline-block; width: 2ch; font-family: ui-monospace, monospace; white-space: pre } nav > span::before { content: '>' } nav a:not([href]) { color: GrayText } code { font-family: ui-monospace, monospace } .filter { display: flex; flex-wrap: wrap; gap: .5em } @media (max-width: 600px) { select, button, input { font: inherit } .meta { display: block } .meta .who { text-align: left } .meta p + .who { margin-top: .75em } .stack td { display: block; padding: 0 } .stack td:last-child { margin-bottom: .6em } .cards tr:first-child { display: none } .cards tr { display: block; position: relative; padding: .6em 0 } .cards td { display: inline-block; padding: 0 .75em 0 0 } .cards td:empty { display: none } .cards td:first-child, .channels td:nth-child(2), .blocks td:last-child { display: block; margin-bottom: .2em } .blocks td:first-child { display: block; margin-bottom: .4em } .blocks .thumb { width: 72px; height: 72px } .filter select, .filter input[type=search] { flex-basis: 100% } .blocks td:nth-child(2) { display: block; max-width: none; width: auto; margin-bottom: .2em } .cards, .cards tbody { display: block } .title div { display: block } .title span { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical } .blocks td[data-label=Connected] { display: block } .blocks td.reason { display: block; margin-bottom: .2em; font-size: smaller; color: GrayText; overflow-wrap: anywhere } .blocks td form { display: inline } td[data-label]::before { content: attr(data-label) ' '; color: GrayText } td[data-unit]:not(:empty)::after { content: ' ' attr(data-unit) } td.finding::after { content: none !important } }</style>${body}${footer}${body.includes('id="live"') ? LIVE : ''}`;
+  const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="${THEMES[ctx.theme]}"><title>${esc(title === 'Are.na Wayback' ? title : `${title} | Are.na Wayback`)}</title><script type="speculationrules">{"prefetch":[{"where":{"and":[{"href_matches":"/*"},{"not":{"href_matches":"/"}},{"not":{"href_matches":"/login"}}]},"eagerness":"moderate"}]}</script><style>body { max-width: 800px; margin: 1em auto; padding: 0 8px; font-family: system-ui, sans-serif; font-size: 1.125em; line-height: 1.5 } table { border-spacing: 0 } td, th { padding: .25em 1em .25em 0 } .wide { overflow-x: auto } select, button, input { font-family: inherit } .saved { color: light-dark(#1a7f37, #3fb950) } .failed { color: light-dark(#cf222e, #f85149) } .pending { color: light-dark(#9a6700, #d29922) } td[data-unit] { white-space: nowrap } .thumb { display: block; width: 28px; height: 28px; object-fit: cover; box-sizing: border-box } img.thumb { background: light-dark(#ddd, #444) } div.thumb { border: 1px solid GrayText } .reason { display: none } .blocks { width: 100% } .title { width: 100%; max-width: 0 } .title div { display: flex; gap: .5em; align-items: baseline } .title span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap } .meta { display: flex; justify-content: space-between; gap: 1em; margin: 1em 0; font-size: smaller; color: GrayText } .meta p, .meta form { margin: 0 } .who button { font-size: inherit } .meta .who { margin-left: auto; text-align: right } header > p:first-child { display: flex; align-items: center; gap: 1em } header > p:first-child::before, header > p:first-child::after { content: ''; flex: 1; border-top: 3px double GrayText } header { border-bottom: 3px double GrayText; margin-bottom: 1em } nav { margin: 1em 0 } nav > * { display: block; padding: .3em 0 } nav > *::before { content: ' '; display: inline-block; width: 2ch; font-family: ui-monospace, monospace; white-space: pre } nav > span::before { content: '>' } nav a:not([href]) { color: GrayText } code { font-family: ui-monospace, monospace } .filter { display: flex; flex-wrap: wrap; gap: .5em } @media (max-width: 600px) { select, button, input { font: inherit } .meta { display: block } .meta .who { text-align: left } .meta p + .who { margin-top: .75em } .who button { font-size: inherit } .stack td { display: block; padding: 0 } .stack td:last-child { margin-bottom: .6em } .cards tr:first-child { display: none } .cards tr { display: block; position: relative; padding: .6em 0 } .cards td { display: inline-block; padding: 0 .75em 0 0 } .cards td:empty { display: none } .cards td:first-child, .channels td:nth-child(2), .blocks td:last-child { display: block; margin-bottom: .2em } .blocks td:first-child { display: block; margin-bottom: .4em } .blocks .thumb { width: 72px; height: 72px } .filter select, .filter input[type=search] { flex-basis: 100% } .blocks td:nth-child(2) { display: block; max-width: none; width: auto; margin-bottom: .2em } .cards, .cards tbody { display: block } .title div { display: block } .title span { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical } .blocks td[data-label=Connected] { display: block } .blocks td.reason { display: block; margin-bottom: .2em; font-size: smaller; color: GrayText; overflow-wrap: anywhere } .blocks td form { display: inline } td[data-label]::before { content: attr(data-label) ' '; color: GrayText } td[data-unit]:not(:empty)::after { content: ' ' attr(data-unit) } td.finding::after { content: none !important } }</style>${body}${footer}${body.includes('id="live"') ? LIVE : ''}`;
   return new Response(html, { status, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
 }
 
@@ -92,7 +88,7 @@ function redirect(to, cookies = []) {
 
 // Same header on every page so nothing moves between them; the current page is plain text.
 // Signed out, Configuration and Blocks stay in place as placeholder links (no href).
-const nav = (me) => (me ? [['Configuration', '/'], ['Blocks', `/blocks/${esc(me)}`], ['About', '/about']] : [['Configuration'], ['Blocks'], ['About', '/']]);
+const nav = (me) => (me ? [['Configuration', '/'], ['Blocks', `/blocks/${encodeURIComponent(me)}`], ['About', '/about']] : [['Configuration'], ['Blocks'], ['About', '/']]);
 // The top of every page: title, nav, then whatever follows (status lines, sign-in link).
 const header = (active, links = [], rest = '') => `<header><p><b>Are.na Wayback</b>${links.length ? `<nav>${links.map(([label, href]) => (label === active ? `<span aria-current="page">${esc(label)}</span>` : `<a${href == null ? '' : ` href="${href}"`}>${esc(label)}</a>`)).join('')}</nav>` : ''}${rest}</header>`;
 
@@ -124,9 +120,8 @@ export default {
     }
     const [a, b, ...rest] = parts;
     if (a === 'theme') {
-      const to = url.searchParams.get('to') || '/';
       const t = THEMES[url.searchParams.get('theme')] ? url.searchParams.get('theme') : 'Auto';
-      return redirect(/^\/(?!\/)/.test(to) ? to : '/', [setCookie('theme', t, 31536000)]);
+      return redirect(safePath(url.searchParams.get('to'), '/'), [setCookie('theme', t, 31536000)]);
     }
     if (rest.length) return notFound(ctx);
     if (!a) {
@@ -135,22 +130,19 @@ export default {
     }
     if (a === 'login') return login(url, env);
     if (a === 'auth' && b === 'callback') return callback(req, url, env, stub, ctx);
-    if (a === 'logout') return redirect('/', [setCookie('s', '', 0)]);
+    if (a === 'logout' && req.method === 'POST') return redirect('/', [setCookie('s', '', 0)]);
     if (a === 'retry' && req.method === 'POST' && me) {
       await stub(me).retryBlock(Number((await req.formData()).get('id')));
-      const to = url.searchParams.get('to') || `/blocks/${me}`;
-      return redirect(/^\/(?!\/)/.test(to) ? to : `/blocks/${me}`);
+      return redirect(safePath(url.searchParams.get('to'), `/blocks/${encodeURIComponent(me)}`));
     }
+    if (req.method !== 'GET') return notFound(ctx);
     if (a === 'about') {
       if (!me) return redirect('/');
-      const v = await stub(me).status();
-      return page(ctx, 'About', `${header('About', nav(me), meta(ctx, v.wait, '/counts', v.quota))}${ABOUT}`);
+      const v = await stub(me).status(url.searchParams.has('live'));
+      return page(ctx, 'About', `${header('About', nav(me), meta(ctx, v.wait, v.quota))}${ABOUT}`);
     }
-    if (a === 'counts') return me ? Response.json(await stub(me).progress()) : notFound(ctx);
-    if (req.method !== 'GET') return notFound(ctx);
     if (a === 'blocks' && b) return userPage(b, stub(b), url, me === b, ctx);
-    // Blocks pages used to live at /username.
-    return b ? notFound(ctx) : redirect(`/blocks/${encodeURIComponent(a)}${url.search}`);
+    return notFound(ctx);
   },
 };
 
@@ -183,7 +175,7 @@ async function callback(req, url, env, stub, ctx) {
 
 async function settings(me, s, url, ctx) {
   const all = url.searchParams.has('all');
-  const v = await s.settingsView(all);
+  const v = await s.settingsView(all, url.searchParams.has('live'));
   const error = url.searchParams.get('error') ?? v.error;
   const paused = { arena: '<p><strong>Are.na rejected the saved sign-in.</strong> <a href="/login">Reconnect Are.na</a>.', ia: '<p><strong>archive.org rejected your keys.</strong> Enter them again below.' }[v.paused] ?? '';
   const keys = v.ia
@@ -195,17 +187,16 @@ async function settings(me, s, url, ctx) {
 <form method="post"><input type="hidden" name="action" value="keys">
 <p><label>Access key <input name="access" required></label> <label>Secret key <input name="secret" type="password" required></label> <button>Save</button></form>
 <p><b>What these keys allow:</b> they don't just save pages. They can also upload to and edit items in your archive.org account. This site uses them only for Save Page Now. They're stored encrypted, and you can remove them here at any time.`;
-  const choice = (name, current, opts) => `<select name="${name}">${opts.map(([value, label]) => `<option value="${value}"${value === current ? ' selected' : ''}>${label}`).join('')}</select>`;
-  const option = (c, value, label) => `<option value="${value}"${c.preserve === value ? ' selected' : ''}>${label}`;
   const n = (c, k) => (c.preserve === 'off' ? '' : c[k]);
+  const cell = (c, k, text = n(c, k), cls = k) => `<td align="right" class="${cls}" data-unit="${k}" id="${k}-${c.id}" data-live>${text}`;
   const rows = v.channels
-    .map((c) => `<tr data-channel="${c.id}"><td>${esc(c.title)}<td><select name="preserve-${c.id}">${option(c, 'off', 'Off')}${option(c, 'new', 'New')}${option(c, 'all', 'New and existing')}</select><td align="right" class="saved" data-unit="saved">${n(c, 'saved')}<td align="right" class="failed" data-unit="failed">${n(c, 'failed')}${c.preserve !== 'off' && c.pending == null ? '<td align="right" class="pending finding" data-unit="pending">Finding' : `<td align="right" class="pending" data-unit="pending">${n(c, 'pending')}`}`)
+    .map((c) => `<tr><td>${esc(c.title)}<td>${select(`preserve-${c.id}`, c.preserve, [['off', 'Off'], ['new', 'New'], ['all', 'New and existing']])}${cell(c, 'saved')}${cell(c, 'failed')}${c.preserve !== 'off' && c.pending == null ? cell(c, 'pending', 'Finding', 'pending finding') : cell(c, 'pending')}`)
     .join('');
   const more = !all && v.total > v.channels.length ? `<p><a href="/?all">Show all ${v.total} channels</a>` : '';
   const channels = v.ia
     ? `<form method="post"><input type="hidden" name="action" value="save">
-<table class="stack"><tr><td>Whose blocks<td>${choice('trigger', v.trigger, [['any_connection', 'Any owner'], ['my_new_blocks', 'Created by me']])}
-<tr><td>Wayback preference<td>${choice('older', v.older, [['now', "Today's version"], ['original', 'Within 30 days of block creation']])}</table>
+<table class="stack"><tr><td>Whose blocks<td>${select('trigger', v.trigger, [['any_connection', 'Any owner'], ['my_new_blocks', 'Created by me']])}
+<tr><td>Wayback preference<td>${select('older', v.older, [['now', "Today's version"], ['original', 'Within 30 days of block creation']])}</table>
 <p><button>Save</button>
 <div class="wide"><table class="channels cards"><tr><th align="left">Channel<th align="left">Preserve connections<th>Saved<th>Failed<th>Pending${rows}</table></div>${more}
 <p>Existing blocks are saved after new ones, up to ${v.limit} a day.
@@ -214,7 +205,7 @@ async function settings(me, s, url, ctx) {
   return page(
     ctx,
     'Configuration',
-    `${header('Configuration', nav(me), meta(ctx, v.wait, '/counts', v.quota))}
+    `${header('Configuration', nav(me), meta(ctx, v.wait, v.quota))}
 ${paused}${error ? `<p><strong>${esc(error)}</strong>` : ''}${url.searchParams.has('saved') ? '<p><strong>Saved.</strong>' : ''}
 <h3>Settings</h3>${channels}
 <h3>Wayback Machine</h3>${keys}
@@ -248,9 +239,8 @@ async function userPage(user, s, url, mine, ctx) {
   const failed = url.searchParams.has('failed');
   const v = await s.publicBlocks(ch, n, term, url.searchParams.has('live'), failed);
   if (!v) return notFound(ctx);
-  const options = [['', 'All channels'], ...v.channels.map((c) => [c.slug, c.title])].map(([slug, title]) => `<option value="${esc(slug)}"${slug === ch ? ' selected' : ''}>${esc(title)}`).join('');
   const rows = v.rows
-    .map((r) => `<tr><td>${r.thumb ? `<img class="thumb" src="${esc(r.thumb)}" alt="" loading="lazy">` : '<div class="thumb"></div>'}<td class="title"><div><span>${esc(r.title || 'Untitled')}</span>${/^https?:\/\//i.test(r.url ?? '') ? ` <a href="${esc(r.url)}" target="_blank">source</a>` : ''}</div><td class="${esc(r.status)}">${r.status === 'failed' ? `<abbr title="${esc(r.error ?? '')}">failed</abbr>` : esc(r.status)}<td nowrap${r.status === 'saved' ? ' data-label="Snapshot"' : ''}>${r.status === 'saved' && r.wayback_url ? link(r.wayback_url, r.wayback_at?.slice(0, 10) ?? 'Wayback') : r.status === 'failed' && mine ? `<form method="post" action="/retry?${new URLSearchParams({ to: url.pathname + url.search })}"><input type="hidden" name="id" value="${r.connection_id}"><button>Retry</button></form>` : ''}<td nowrap data-label="Connected">${link(`https://www.are.na/block/${r.block_id}`, r.connected_at?.slice(0, 10) ?? '')}${r.status === 'failed' ? `<td class="reason">${esc(r.error ?? '')}` : ''}`)
+    .map((r) => `<tr><td>${r.thumb ? `<img class="thumb" src="${esc(r.thumb)}" alt="" loading="lazy">` : '<div class="thumb"></div>'}<td class="title"><div><span>${esc(r.title || 'Untitled')}</span>${isHttp(r.url) ? ` <a href="${esc(r.url)}" target="_blank">source</a>` : ''}</div><td class="${esc(r.status)}">${r.status === 'failed' ? `<abbr title="${esc(r.error ?? '')}">failed</abbr>` : esc(r.status)}<td nowrap${r.status === 'saved' ? ' data-label="Snapshot"' : ''}>${r.status === 'saved' && r.wayback_url ? link(r.wayback_url, r.wayback_at?.slice(0, 10) ?? 'Wayback') : r.status === 'failed' && mine ? `<form method="post" action="/retry?${new URLSearchParams({ to: url.pathname + url.search })}"><input type="hidden" name="id" value="${r.connection_id}"><button>Retry</button></form>` : ''}<td nowrap data-label="Connected">${link(`https://www.are.na/block/${r.block_id}`, r.connected_at?.slice(0, 10) ?? '')}${r.status === 'failed' ? `<td class="reason">${esc(r.error ?? '')}` : ''}`)
     .join('');
   const q = (p) => `?${new URLSearchParams({ ...(ch && { channel: ch }), ...(term && { q: term }), ...(failed && { failed: '' }), page: p })}`;
   const first = (n - 1) * 50 + 1;
@@ -259,6 +249,6 @@ async function userPage(user, s, url, mine, ctx) {
   return page(
     ctx,
     mine ? 'Blocks' : `${user}'s blocks`,
-    `${header('Blocks', nav(ctx.me), meta(ctx, v.wait, '', mine && v.quota))}<form class="filter"><select name="channel">${options}</select> <input type="search" name="q" value="${esc(term)}" placeholder="Title, URL or block ID"> <label><input type="checkbox" name="failed"${failed ? ' checked' : ''}> Failed only</label> <button>Search</button></form><br><div class="wide"><table class="blocks cards"><tr><th><th align="left">Block<th align="left">Status<th align="left">Snapshot<th align="left">Connected${rows}</table><p>${v.rows.length ? pager : term || failed ? 'No blocks match.' : ''}</div>`,
+    `${header('Blocks', nav(ctx.me), meta(ctx, v.wait, mine && v.quota))}<form class="filter">${select('channel', ch, [['', 'All channels'], ...v.channels.map((c) => [c.slug, c.title])])} <input type="search" name="q" value="${esc(term)}" placeholder="Title, URL or block ID"> <label><input type="checkbox" name="failed"${failed ? ' checked' : ''}> Failed only</label> <button>Search</button></form><br><div class="wide" id="blocks" data-live><table class="blocks cards"><tr><th><th align="left">Block<th align="left">Status<th align="left">Snapshot<th align="left">Connected${rows}</table><p>${v.rows.length ? pager : term || failed ? 'No blocks match.' : ''}</div>`,
   );
 }

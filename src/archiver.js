@@ -171,11 +171,13 @@ export class Archiver extends DurableObject {
     }
     return this.rows('SELECT * FROM owned ORDER BY updated_at DESC');
   }
-  async settingsView(all) {
+  // follow: a live update, which waits for a run in progress and uses the cached channel list.
+  async settingsView(all, follow = false) {
+    if (follow && this.running) await this.done;
     let owned = [];
     let error = null;
     try {
-      owned = await this.channelList({ fetch: 0 });
+      owned = follow ? this.rows('SELECT * FROM owned ORDER BY updated_at DESC') : await this.channelList({ fetch: 0 });
     } catch (e) {
       if (!(e instanceof Stop)) throw e;
       error = 'Could not load your channels from Are.na.';
@@ -263,13 +265,9 @@ export class Archiver extends DurableObject {
     return at ? Math.max(at - Date.now(), 1000) : 0;
   }
   // The status lines alone, for pages without counts or blocks.
-  async status() {
+  async status(follow = false) {
+    if (follow && this.running) await this.done;
     return { wait: await this.wait(), quota: this.quota() };
-  }
-  async progress() {
-    if (this.running) await this.done;
-    const counts = this.rows(`SELECT id, ${COUNTS} FROM channels c`).map((r) => [r.id, [r.saved, r.failed, r.pending]]);
-    return { channels: Object.fromEntries(counts), quota: this.quota(), wait: await this.wait() };
   }
 
   // The loop
