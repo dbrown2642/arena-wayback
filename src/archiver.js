@@ -34,7 +34,7 @@ export class Archiver extends DurableObject {
     const sql = this.ctx.storage.sql;
     sql.exec('CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT)');
     sql.exec('CREATE TABLE IF NOT EXISTS owned (id INTEGER PRIMARY KEY, slug TEXT, title TEXT, visibility TEXT, updated_at TEXT)');
-    // state: queued, submitted, write (result waiting to be written to Are.na), done.
+    // state: queued, submitted, write, write_failed (metadata rejected), done.
     // existing: an existing block that still needs a place in today's limit.
     sql.exec('CREATE TABLE IF NOT EXISTS blocks (connection_id INTEGER PRIMARY KEY, channel_id INTEGER, block_id INTEGER, title TEXT, url TEXT, thumb TEXT, created_at TEXT, connected_at TEXT, existing INTEGER DEFAULT 0, state TEXT, spn_job TEXT, attempts INTEGER DEFAULT 0, next_at INTEGER DEFAULT 0, status TEXT, wayback_url TEXT, wayback_at TEXT, error TEXT)');
     // existing: includes existing blocks. backfill_page: next page of existing blocks to find, NULL when done.
@@ -95,13 +95,16 @@ export class Archiver extends DurableObject {
   async arena(b, path, init = {}) {
     const token = await this.open('arena_token');
     const res = await this.call(b, 'arena', ARENA + path, { ...init, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' } });
-    return { res, data: res.ok ? await res.json() : null };
+    return { res, data: res.ok && !init.method && res.status !== 204 ? await res.json() : null };
   }
 
   async wayback(b, url, init = {}) {
     const keys = await this.open('ia_keys');
     const res = await this.call(b, 'ia', url, { ...init, headers: { Accept: 'application/json', Authorization: `LOW ${keys}`, 'User-Agent': UA } });
-    return res.json().catch(() => ({}));
+    if (res.status >= 500 || res.status === 408) throw new Stop();
+    const data = await res.json().catch(() => null);
+    if (!data || (!res.ok && !data.message && !data.status_ext)) throw new Stop();
+    return data;
   }
 
   ok(service) {
@@ -116,16 +119,19 @@ export class Archiver extends DurableObject {
 
   // RPC: sign-in and settings
 
+  owns(id) {
+    return this.ready() && this.get('user_id') === id;
+  }
+
   async login(user, token) {
     this.init();
-    if (this.get('user_id') && this.get('user_id') !== String(user.id)) {
-      await this.ctx.storage.deleteAll();
-      this.init();
-    }
+    const owner = this.get('user_id');
+    if (owner && owner !== String(user.id)) return false;
     this.set('user_id', user.id);
     await this.seal('arena_token', token);
     if (this.get('paused') === 'arena') this.set('paused', null);
     await this.wake();
+    return true;
   }
 
   // Owned channels, cached. Each call fetches the 25 most recently updated and
@@ -133,6 +139,7 @@ export class Archiver extends DurableObject {
   // those 25 changed since the last call, or when the counts disagree (a deletion).
   // Private channels are kept as id and visibility only.
   async channelList(b) {
+    if (!this.ok('arena')) throw new Stop();
     const path = `/users/${this.get('user_id')}/contents?type=Channel&sort=updated_at_desc`;
     const { data } = await this.arena(b, `${path}&per=25`);
     if (!data) throw new Stop();
@@ -155,20 +162,18 @@ export class Archiver extends DurableObject {
       this.rows('DELETE FROM owned');
       all.forEach(store);
     }
-    return this.rows('SELECT * FROM owned ORDER BY updated_at DESC');
   }
   // follow: a live update, which waits for a run in progress and uses the cached channel list.
   async settingsView(all, follow = false) {
     if (follow && this.running) await this.done;
-    let owned = [];
     let error = null;
     try {
-      owned = follow ? this.rows('SELECT * FROM owned ORDER BY updated_at DESC') : await this.channelList({ fetch: 0 });
+      if (!follow) await this.channelList({ fetch: 0 });
     } catch (e) {
       if (!(e instanceof Stop)) throw e;
       error = 'Could not load your channels from Are.na.';
-      owned = this.rows('SELECT * FROM owned ORDER BY updated_at DESC');
     }
+    const owned = this.rows('SELECT * FROM owned ORDER BY updated_at DESC');
     const on = new Map(this.rows(`SELECT id, existing, ${COUNTS} FROM channels c`).map((r) => [r.id, r]));
     const channels = owned
       .filter((c) => c.visibility !== 'private')
@@ -223,6 +228,7 @@ export class Archiver extends DurableObject {
     await this.wake();
   }
   async deleteEverything() {
+    if (this.running) await this.done;
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
   }
@@ -232,20 +238,21 @@ export class Archiver extends DurableObject {
   // q matches a block's title or source URL, or its ID (also taken from an Are.na block URL).
   async publicBlocks(slug, page, q = '', follow = false, failed = false) {
     if (follow && this.running) await this.done;
-    if (!this.ready()) return null;
+    if (!this.ready() || this.get('paused') === 'arena') return null;
     const channels = this.rows('SELECT id, slug, title FROM channels ORDER BY title');
     const id = channels.find((c) => c.slug === slug)?.id ?? null;
+    if (slug && id == null) return null;
     const block = Number(q.match(/^\d+$/)?.[0] ?? q.match(/are\.na\/block\/(\d+)/)?.[1] ?? -1);
     const where = "WHERE (? IS NULL OR channel_id = ?) AND (? = '' OR title LIKE ? OR url LIKE ? OR block_id = ?) AND (? = 0 OR status = 'failed')";
     const terms = [id, id, q, `%${q}%`, `%${q}%`, block, failed ? 1 : 0];
-    const rows = this.rows(`SELECT connection_id, block_id, title, url, thumb, connected_at, coalesce(status, 'pending') status, wayback_url, wayback_at, error FROM blocks ${where} ORDER BY connected_at DESC LIMIT 51 OFFSET ?`, ...terms, (page - 1) * 50);
+    const rows = this.rows(`SELECT connection_id, block_id, title, url, thumb, connected_at, coalesce(status, 'pending') status, wayback_url, wayback_at, error FROM blocks ${where} ORDER BY connected_at DESC, connection_id DESC LIMIT 50 OFFSET ?`, ...terms, (page - 1) * 50);
     const total = this.rows(`SELECT count(*) n FROM blocks ${where}`, ...terms)[0].n;
-    return { channels, rows: rows.slice(0, 50), more: rows.length > 50, total, quota: this.quota(), wait: await this.wait() };
+    return { channels, rows, more: page * 50 < total, total, quota: this.quota(), wait: await this.wait() };
   }
   // Milliseconds until the page should check again: 1 during a run (the check then
   // waits for the run to end), else until the next run; 0 when no channel is preserving.
   async wait() {
-    if (!this.rows('SELECT count(*) n FROM channels')[0].n) return 0;
+    if (!this.rows('SELECT 1 FROM channels LIMIT 1').length) return 0;
     if (this.running) return 1;
     const at = await this.ctx.storage.getAlarm();
     return at ? Math.max(at - Date.now(), 1000) : 0;
@@ -267,35 +274,40 @@ export class Archiver extends DurableObject {
     try {
       next = await this.run();
     } finally {
-      this.running = false;
-      if (this.get('paused') !== 'arena' && this.rows('SELECT 1 FROM channels LIMIT 1').length) await this.ctx.storage.setAlarm(Date.now() + next);
-      this.finish();
+      try {
+        if (this.ready() && this.get('paused') !== 'arena' && this.rows('SELECT 1 FROM channels LIMIT 1').length) {
+          await this.ctx.storage.setAlarm(Math.max(Date.now() + next, Number(this.get('arena_until'))));
+        }
+      } finally {
+        this.running = false;
+        this.finish();
+      }
     }
   }
 
   async run() {
-    if (this.get('paused') === 'arena') return 5 * MIN;
+    if (this.get('paused') === 'arena' || !this.rows('SELECT 1 FROM channels LIMIT 1').length) return 5 * MIN;
     const b = { fetch: 0, submit: 0, write: 0 };
     this.fresh = new Map();
     try {
       if (this.ok('arena')) {
-        await this.writeBack(b);
         if (Date.now() - (Number(this.get('discovered_at')) || 0) >= 5 * MIN) {
-          await this.discover(b);
-          this.set('discovered_at', Date.now());
+          if (await this.discover(b)) this.set('discovered_at', Date.now());
         }
         await this.backfill(b);
+        await this.writeBack(b, 10);
         if (this.ok('ia') && this.get('ia_keys')) await this.capture(b);
         await this.writeBack(b);
       }
     } catch (e) {
       if (!(e instanceof Stop)) throw e;
     }
-    const due =
-      this.queued('count(*) n')[0].n +
-      this.rows("SELECT count(*) n FROM blocks WHERE state IN ('submitted', 'write')")[0].n +
-      this.rows('SELECT count(*) n FROM channels WHERE backfill_page IS NOT NULL')[0].n;
-    console.log(JSON.stringify({ ...b, due, arena_until: this.get('arena_until'), ia_until: this.get('ia_until'), paused: this.get('paused') }));
+    const due = this.get('scan') ||
+      this.rows("SELECT 1 FROM blocks WHERE state = 'write' AND next_at <= ? LIMIT 1", Date.now()).length ||
+      this.rows('SELECT 1 FROM channels WHERE backfill_page IS NOT NULL LIMIT 1').length ||
+      (this.ok('ia') && this.get('ia_keys') && (
+        this.queued('1', 'LIMIT 1').length ||
+        this.rows("SELECT 1 FROM blocks WHERE state = 'submitted' LIMIT 1").length));
     return due ? MIN : 5 * MIN;
   }
 
@@ -316,33 +328,47 @@ export class Archiver extends DurableObject {
   }
 
   async discover(b) {
-    for (const ch of this.rows('SELECT * FROM channels')) {
+    // Resume a partial sweep without spending the capture budget on discovery.
+    let scan = JSON.parse(this.get('scan') ?? '{}');
+    const stop = 12; // Reserve eight of the first 20 calls for backfill.
+    for (const ch of this.rows('SELECT * FROM channels WHERE id >= ? ORDER BY id', scan.id ?? 0)) {
+      if (scan.id !== ch.id) scan = { id: ch.id, page: 1, newest: ch.watermark };
+      if (b.fetch >= stop) {
+        this.set('scan', JSON.stringify(scan));
+        return false;
+      }
       const live = await this.checkChannel(b, ch.id);
       if (!live || (ch.checked_at && live.updated_at <= ch.checked_at)) continue;
-      let newest = ch.watermark;
-      for (let page = 1; ; page++) {
+      scan.updated ??= live.updated_at;
+      for (let page = scan.page; ; page++) {
+        if (b.fetch >= stop) {
+          this.set('scan', JSON.stringify({ ...scan, page }));
+          return false;
+        }
         const { data } = await this.arena(b, `/channels/${ch.id}/contents?sort=created_at_desc&per=100&page=${page}`);
         if (!data) return;
         let reached = !data.meta.has_more_pages;
         for (const item of data.data) {
           if (!item.connection) continue;
-          if (item.connection.connected_at <= ch.watermark) {
+          if (item.connection.connected_at < ch.watermark) {
             reached = true;
             break;
           }
-          if (item.connection.connected_at > newest) newest = item.connection.connected_at;
+          if (item.connection.connected_at > scan.newest) scan.newest = item.connection.connected_at;
           this.consider(item, ch.id);
         }
         if (reached) break;
       }
-      this.rows('UPDATE channels SET watermark = ?, checked_at = ? WHERE id = ?', newest, live.updated_at, ch.id);
+      this.rows('UPDATE channels SET watermark = ?, checked_at = ? WHERE id = ?', scan.newest, scan.updated, ch.id);
     }
+    if (this.get('scan')) this.set('scan', null);
+    return true;
   }
 
-  // Finds every existing block of a channel before any of them is counted as pending,
-  // up to 20 pages a run, leaving room in the run for captures.
+  // Leave room for captures even with many channels still backfilling.
   async backfill(b) {
     for (const ch of this.rows('SELECT * FROM channels WHERE backfill_page IS NOT NULL')) {
+      if (b.fetch >= 20) return;
       if (!(await this.checkChannel(b, ch.id))) continue;
       for (let page = ch.backfill_page; b.fetch < 20; page++) {
         const { data } = await this.arena(b, `/channels/${ch.id}/contents?sort=created_at_asc&per=100&page=${page}`);
@@ -385,7 +411,7 @@ export class Archiver extends DurableObject {
     const thumb = item.image?.small?.src ?? '';
     const md = c.metadata;
     if (md?.wayback_status) {
-      this.rows("INSERT OR REPLACE INTO blocks (connection_id, channel_id, block_id, title, url, thumb, created_at, connected_at, state, status, wayback_url, wayback_at, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'done', ?, ?, ?, ?)", c.id, channelId, item.id, item.title, md.wayback_source ?? item.source?.url, thumb, item.created_at, c.connected_at, md.wayback_status, md.wayback_url, md.wayback_at, md.wayback_error);
+      this.rows("INSERT OR IGNORE INTO blocks (connection_id, channel_id, block_id, title, url, thumb, created_at, connected_at, state, status, wayback_url, wayback_at, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'done', ?, ?, ?, ?)", c.id, channelId, item.id, item.title, md.wayback_source ?? item.source?.url, thumb, item.created_at, c.connected_at, md.wayback_status, md.wayback_url, md.wayback_at, md.wayback_error);
       return;
     }
     const url = item.source?.url;
@@ -401,7 +427,10 @@ export class Archiver extends DurableObject {
   }
 
   async capture(b) {
-    for (const j of this.rows("SELECT * FROM blocks WHERE state = 'submitted' LIMIT 10")) await this.handle(b, j, await this.wayback(b, `${WAYBACK}/save/status/${j.spn_job}`));
+    for (const j of this.rows("SELECT * FROM blocks WHERE state = 'submitted' LIMIT 10")) {
+      await this.handle(b, j, await this.wayback(b, `${WAYBACK}/save/status/${j.spn_job}`));
+      if (!this.ok('ia')) return;
+    }
     // New blocks first; existing ones only while today's limit lasts.
     const queued = this.queued('*', 'ORDER BY existing, connected_at LIMIT 10');
     if (!queued.length || !this.ok('ia')) return;
@@ -433,8 +462,11 @@ export class Archiver extends DurableObject {
   // Any answer from Save Page Now: to a submit (job_id) or to a status check.
   async handle(b, j, s) {
     const text = `${s.status_ext ?? ''} ${s.message ?? ''}`;
-    if (s.job_id) this.rows("UPDATE blocks SET state = 'submitted', spn_job = ?, next_at = ? WHERE connection_id = ?", s.job_id, Date.now(), j.connection_id);
-    else if (s.status === 'success') this.settle(j, 'saved', `${WAYBACK}/web/${s.timestamp}/${s.original_url}`, iso(s.timestamp));
+    if (s.status === 'success') {
+      if (!s.timestamp || !s.original_url) throw new Stop();
+      return this.settle(j, 'saved', `${WAYBACK}/web/${s.timestamp}/${s.original_url}`, iso(s.timestamp));
+    }
+    if (j.state === 'queued' && s.job_id && s.status !== 'error') this.rows("UPDATE blocks SET state = 'submitted', spn_job = ?, next_at = ? WHERE connection_id = ?", s.job_id, Date.now(), j.connection_id);
     else if (j.state === 'submitted' && s.status !== 'error') {
       if (Date.now() - j.next_at > 60 * MIN) this.retry(j, 'timed out');
     } else if (ACCOUNT_ERROR.test(text)) this.backoff(j, text);
@@ -450,7 +482,8 @@ export class Archiver extends DurableObject {
   // An existing snapshot: the one closest to ts, or the latest.
   async snapshot(b, url, ts = '') {
     const res = await this.call(b, 'ia', `https://archive.org/wayback/available?url=${encodeURIComponent(url)}${ts && `&timestamp=${ts}`}`, { headers: { 'User-Agent': UA } });
-    const c = (await res.json().catch(() => null))?.archived_snapshots?.closest;
+    if (!res.ok) throw new Stop();
+    const c = (await res.json()).archived_snapshots?.closest;
     return c?.available && c.status === '200' ? { url: c.url.replace(/^http:/, 'https:'), at: iso(c.timestamp) } : null;
   }
 
@@ -488,17 +521,20 @@ export class Archiver extends DurableObject {
   }
 
   settle(j, status, waybackUrl, waybackAt, error = null) {
-    this.rows("UPDATE blocks SET state = 'write', status = ?, wayback_url = ?, wayback_at = ?, error = ? WHERE connection_id = ?", status, waybackUrl, waybackAt, error, j.connection_id);
+    this.rows("UPDATE blocks SET state = 'write', next_at = 0, status = ?, wayback_url = ?, wayback_at = ?, error = ? WHERE connection_id = ?", status, waybackUrl, waybackAt, error, j.connection_id);
   }
 
-  async writeBack(b) {
-    for (const j of this.rows("SELECT * FROM blocks WHERE state = 'write' LIMIT 25")) {
-      if (b.write >= CAP.write) return;
+  async writeBack(b, limit = CAP.write) {
+    for (const j of this.rows("SELECT * FROM blocks WHERE state = 'write' AND next_at <= ? LIMIT ?", Date.now(), limit - b.write)) {
       b.write++;
       const metadata = { wayback_status: j.status, wayback_url: j.wayback_url, wayback_at: j.wayback_at, wayback_source: j.url, wayback_error: j.error };
       const { res } = await this.arena(b, `/connections/${j.connection_id}`, { method: 'PUT', body: JSON.stringify({ metadata }) });
       if (res.ok) this.rows("UPDATE blocks SET state = 'done' WHERE connection_id = ?", j.connection_id);
-      else if (res.status === 403 || res.status === 404) this.rows('DELETE FROM blocks WHERE connection_id = ?', j.connection_id);
+      else if (res.status === 400 || res.status === 422) {
+        this.rows("UPDATE blocks SET state = 'write_failed' WHERE connection_id = ?", j.connection_id);
+        console.warn('Metadata rejected', j.connection_id, res.status);
+      } else if (res.status === 403 || res.status === 404) this.rows('DELETE FROM blocks WHERE connection_id = ?', j.connection_id);
+      else this.rows("UPDATE blocks SET next_at = ? WHERE connection_id = ?", Date.now() + RETRY_DELAY, j.connection_id);
     }
   }
 
@@ -509,6 +545,7 @@ export class Archiver extends DurableObject {
   }
 
   purge(id) {
+    if (JSON.parse(this.get('scan') ?? '{}').id === id) this.set('scan', null);
     this.rows('DELETE FROM channels WHERE id = ?', id);
     this.rows('DELETE FROM blocks WHERE channel_id = ?', id);
   }
