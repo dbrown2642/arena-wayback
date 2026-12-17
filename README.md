@@ -18,7 +18,7 @@ This tool stores:
 - your Are.na token and archive.org keys, encrypted
 - a record of each preserved block
 
-You can delete all of it from the bottom of the Configuration page. Private channels are not watched or stored.
+You can delete all of it from the bottom of the Configuration page. Private channels are excluded from archiving. The channel list caches only their IDs, visibility and update times. Previously watched channels are removed when the next check detects they are private. Public records are hidden while Are.na authentication is paused.
 
 Each user adds their own archive.org keys, so captures go through their own archive.org account.
 
