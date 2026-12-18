@@ -36,11 +36,11 @@ const show = () => {
   if (!live) return 0;
   // Search results read every block, so they stay as they are until reloaded.
   const wait = new URLSearchParams(location.search).get('q') ? 0 : Number(live.dataset.wait);
-  live.textContent = \`As of \${at(0)}\${wait ? \` (refreshes \${at(wait + 2000)})\` : ''}\`;
+  live.textContent = \`As of \${at(0)}\${wait > 0 ? \` (refreshes \${at(wait + 2000)})\` : wait < 0 ? ' (not scheduled)' : ''}\`;
   const q = document.getElementById('quota');
   const { used, limit, resume } = live.dataset;
   if (q) q.textContent = used ? \`\${used}/\${limit} existing blocks synced today\${+resume ? \` (resumes \${new Date(+resume).toLocaleTimeString()})\` : ''}\` : '';
-  return wait;
+  return Math.max(wait, 0);
 };
 const update = async () => {
   if (document.hidden) return document.addEventListener('visibilitychange', update, { once: true });

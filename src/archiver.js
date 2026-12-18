@@ -24,10 +24,6 @@ const b64 = (bytes) => btoa(String.fromCharCode(...bytes));
 const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
 export class Archiver extends DurableObject {
-  constructor(ctx, env) {
-    super(ctx, env);
-    if (this.ready()) this.init();
-  }
 
   init() {
     const sql = this.ctx.storage.sql;
@@ -60,7 +56,17 @@ export class Archiver extends DurableObject {
     return this.rows("SELECT 1 FROM sqlite_master WHERE name = 'kv'").length > 0 && !!this.get('user_id');
   }
 
+  // The first query sets up the tables, so nothing reads the database before alarm() schedules its fallback.
   rows(q, ...args) {
+    if (!this.inited) {
+      this.inited = true;
+      try {
+        if (this.ready()) this.init();
+      } catch (e) {
+        this.inited = false;
+        throw e;
+      }
+    }
     return this.ctx.storage.sql.exec(q, ...args.map((a) => a ?? null)).toArray();
   }
 
@@ -279,12 +285,14 @@ export class Archiver extends DurableObject {
     return { channels, rows, more: page * 50 < total, total, quota: this.quota(), wait: await this.wait() };
   }
   // Milliseconds until the page should check again (the page adds 2 seconds): 8 seconds
-  // during a run, else until the next run; 0 when no channel is preserving.
+  // during a run, else until the next run; 0 when no channel is preserving; -1 when no run is
+  // scheduled. A missing run is scheduled again unless the Are.na sign-in is paused.
   async wait() {
     if (!this.rows('SELECT 1 FROM channels LIMIT 1').length) return 0;
     if (this.running) return 8000;
+    if (!(await this.ctx.storage.getAlarm()) && this.get('paused') !== 'arena') await this.wake();
     const at = await this.ctx.storage.getAlarm();
-    return at ? Math.max(at - Date.now(), 1000) : 0;
+    return at ? Math.max(at - Date.now(), 1000) : -1;
   }
   // The status lines alone, for pages without counts or blocks.
   async status() {
@@ -294,20 +302,23 @@ export class Archiver extends DurableObject {
   // The loop
 
   // Scheduled only while a channel is preserving and Are.na accepts the sign-in; wake() starts it again.
+  // A fallback run in 30 minutes is saved before anything else, so a failure anywhere below, even in
+  // reading the database, leaves a later run instead of using up Cloudflare's few retries.
   async alarm() {
-    if (!this.ready()) return;
-    let next = 5 * MIN;
+    await this.ctx.storage.setAlarm(Date.now() + 30 * MIN);
+    await this.ctx.storage.sync();
     this.running = true;
     this.done = new Promise((r) => (this.finish = r));
     try {
-      next = await this.run();
+      if (!this.ready()) return await this.ctx.storage.deleteAlarm();
+      const next = await this.run();
+      if (this.get('paused') === 'arena' || !this.rows('SELECT 1 FROM channels LIMIT 1').length) await this.ctx.storage.deleteAlarm();
+      else await this.ctx.storage.setAlarm(Math.max(Date.now() + next, Number(this.get('arena_until')) || 0));
+    } catch (e) {
+      console.error(e);
     } finally {
-      try {
-        if (this.get('paused') !== 'arena' && this.rows('SELECT 1 FROM channels LIMIT 1').length) await this.ctx.storage.setAlarm(Math.max(Date.now() + next, Number(this.get('arena_until')) || 0));
-      } finally {
-        this.running = false;
-        this.finish();
-      }
+      this.running = false;
+      this.finish();
     }
   }
 
